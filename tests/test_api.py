@@ -101,3 +101,9 @@ def test_raw_and_static(monkeypatch, doc):
     index = client.get("/")
     assert index.status_code == 200
     assert "Context Lens" in index.text
+
+
+def test_invalid_window_is_400(monkeypatch, doc):
+    client, identifier = make_client(monkeypatch, doc)
+    assert client.get(f"/api/requests/{identifier}/analysis?since_minutes=abc").status_code == 400
+    assert client.get("/api/find?marker=x&since_minutes=abc").status_code == 400

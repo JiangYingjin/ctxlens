@@ -130,7 +130,10 @@ async def get_analysis(request: Request) -> Response:
     tree = await _load_tree(doc)
     marker = (request.query_params.get("marker") or "").strip()
     cross_enabled = request.query_params.get("cross") in {"1", "true", "yes"}
-    since = _parse_since(request.query_params.get("since_minutes") or DEFAULT_WINDOW_MINUTES)
+    try:
+        since = _parse_since(request.query_params.get("since_minutes") or DEFAULT_WINDOW_MINUTES)
+    except ValueError as exc:
+        return _error(str(exc))
 
     def compute() -> dict:
         cross = None
@@ -236,7 +239,10 @@ async def get_report(request: Request) -> Response:
     summary = await run_in_threadpool(repository.summarize, doc)
     cross = None
     if request.query_params.get("cross") in {"1", "true", "yes"}:
-        since = _parse_since(request.query_params.get("since_minutes") or DEFAULT_WINDOW_MINUTES)
+        try:
+            since = _parse_since(request.query_params.get("since_minutes") or DEFAULT_WINDOW_MINUTES)
+        except ValueError as exc:
+            return _error(str(exc))
         cross = await run_in_threadpool(repository.cross_repeats, set(tree.long_text_hashes()), since)
     text = await run_in_threadpool(build_report, tree, doc, summary, marker=marker, cross=cross)
     return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
@@ -246,7 +252,10 @@ async def find(request: Request) -> Response:
     marker = (request.query_params.get("marker") or "").strip()
     if not marker:
         return _error("marker is required")
-    since = _parse_since(request.query_params.get("since_minutes") or 3)
+    try:
+        since = _parse_since(request.query_params.get("since_minutes") or 3)
+    except ValueError as exc:
+        return _error(str(exc))
     payload = await run_in_threadpool(repository.find_marker, marker, since)
     return _json(payload)
 

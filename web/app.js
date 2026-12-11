@@ -19,6 +19,7 @@ const state = {
   crossLoaded: false,
   treeMatches: null,
   markerMatches: [],
+  loadingChildren: new Set(),
 };
 
 const LAYER_COLORS = {
@@ -597,13 +598,16 @@ function treeRow(node, depth, renderChildren = false, flat = false) {
 }
 
 async function loadChildren(nodeId) {
-  if (!state.selectedId || state.children.has(nodeId)) return;
+  if (!state.selectedId || state.children.has(nodeId) || state.loadingChildren.has(nodeId)) return;
+  state.loadingChildren.add(nodeId);
   try {
     const payload = await api(`api/requests/${state.selectedId}/nodes`, { parent: nodeId });
     indexChildren(nodeId, payload.children || []);
     renderTree();
   } catch (error) {
     showError(error.message);
+  } finally {
+    state.loadingChildren.delete(nodeId);
   }
 }
 
