@@ -1,0 +1,1172 @@
+const $ = (id) => document.getElementById(id);
+const BASE = new URL("./", window.location.href);
+
+const state = {
+  requests: [],
+  selectedId: "",
+  data: null,
+  analysis: null,
+  raw: null,
+  children: new Map(),
+  nodes: new Map(),
+  expanded: new Set(),
+  selectedNode: "",
+  detailMode: "rendered",
+  tab: "overview",
+  marker: "",
+  autoRefresh: true,
+  treeFilter: "",
+  crossLoaded: false,
+  treeMatches: null,
+  markerMatches: [],
+};
+
+const LAYER_COLORS = {
+  system: "var(--purple)",
+  user: "var(--accent)",
+  assistant: "var(--teal)",
+  tool_results: "var(--amber)",
+  tool_definitions: "var(--strong)",
+  other: "var(--muted)",
+};
+
+const KIND_COLORS = {
+  text: "var(--accent)",
+  markdown_section: "var(--purple)",
+  markdown_doc: "var(--purple)",
+  code: "var(--teal)",
+  reasoning: "var(--amber)",
+  persisted_ref: "var(--red)",
+  embedded_xml: "var(--purple)",
+  embedded_json: "var(--accent)",
+};
+
+const KIND_LETTER = {
+  request: "R",
+  section: "S",
+  message: "M",
+  tool_result: "T",
+  tool_call: "T",
+  tool_def: "D",
+  text: "·",
+  code: "C",
+  markdown_doc: "#",
+  markdown_section: "#",
+  reminder: "!",
+  reminder_group: "!",
+  persisted_ref: "P",
+  embedded_json: "J",
+  embedded_xml: "X",
+  content_blocks: "B",
+  object: "{}",
+  array: "[]",
+  scalar: "s",
+  binary: "img",
+  reasoning: "r",
+  tool_calls: "T",
+  text_group: "T",
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
+function fmtInt(value) {
+  return Number(value || 0).toLocaleString("en-US");
+}
+
+function fmtPct(value) {
+  return `${(Number(value || 0) * 100).toFixed(1)}%`;
+}
+
+function shortModel(model) {
+  const value = String(model || "");
+  const index = value.indexOf(":");
+  return index >= 0 ? value.slice(index + 1) : value;
+}
+
+function shortProvider(provider) {
+  const value = String(provider || "");
+  if (value.includes("chat")) return "chat";
+  if (value.includes("responses")) return "responses";
+  if (value.includes("gemini")) return "gemini";
+  if (value.includes("anthropic")) return "anthropic";
+  return value.length > 14 ? `${value.slice(0, 13)}…` : value;
+}
+
+function fmtCompact(value) {
+  const number = Number(value || 0);
+  if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1)}M`;
+  if (number >= 10_000) return `${Math.round(number / 1000)}K`;
+  if (number >= 1_000) return `${(number / 1000).toFixed(1)}K`;
+  return String(number);
+}
+
+function fmtTime(iso) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function fmtDuration(chars) {
+  if (chars > 1024 * 1024) return `${(chars / 1024 / 1024).toFixed(1)} MB`;
+  if (chars > 1024) return `${(chars / 1024).toFixed(1)} KB`;
+  return `${chars} B`;
+}
+
+function apiUrl(path, params = {}) {
+  const url = new URL(path.replace(/^\//, ""), BASE);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
+  }
+  return url;
+}
+
+async function api(path, params = {}) {
+  const response = await fetch(apiUrl(path, params), { headers: { Accept: "application/json" } });
+  const text = await response.text();
+  let payload = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    payload = { error: text.slice(0, 500) };
+  }
+  if (!response.ok) {
+    throw new Error((payload && payload.error) || `HTTP ${response.status}`);
+  }
+  return payload;
+}
+
+function showError(message) {
+  const box = $("error");
+  if (!message) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  box.hidden = false;
+  box.textContent = message;
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem("ctxlens-theme", theme);
+}
+
+function initTheme() {
+  const saved = localStorage.getItem("ctxlens-theme");
+  if (saved === "dark" || saved === "light") {
+    setTheme(saved);
+    return;
+  }
+  setTheme(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+}
+
+function hashFor(requestId, nodeId = "", tab = "") {
+  if (!requestId) return "#/";
+  if (nodeId) return `#/r/${requestId}/n/${nodeId}`;
+  if (tab && tab !== "overview") return `#/r/${requestId}/tab/${tab}`;
+  return `#/r/${requestId}`;
+}
+
+function updateHash() {
+  if (!state.selectedId) return;
+  const next = hashFor(state.selectedId, state.selectedNode, state.tab);
+  if (window.location.hash !== next) {
+    history.replaceState(null, "", next);
+  }
+}
+
+function parseHash() {
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  const parts = hash.split("/").filter(Boolean);
+  if (parts[0] !== "r" || !parts[1]) return { requestId: "", nodeId: "", tab: "" };
+  let nodeId = "";
+  let tab = "";
+  for (let i = 2; i < parts.length; i += 1) {
+    if (parts[i] === "n" && parts[i + 1]) nodeId = parts[i + 1];
+    if (parts[i] === "tab" && parts[i + 1]) tab = parts[i + 1];
+  }
+  return { requestId: parts[1], nodeId, tab };
+}
+
+function indexNode(node) {
+  if (node && node.id) state.nodes.set(node.id, node);
+}
+
+function indexChildren(parentId, children) {
+  state.children.set(parentId, children);
+  for (const child of children) indexNode(child);
+}
+
+async function loadRequests({ silent = false } = {}) {
+  const q = $("search").value.trim();
+  if (!silent) $("list-status").textContent = "Loading…";
+  try {
+    const payload = await api("api/requests", { limit: 60, since_minutes: 180, q });
+    state.requests = payload.items || [];
+    renderRequestList();
+    $("list-status").textContent = `${state.requests.length} requests · ${payload.window_minutes}m`;
+    showError("");
+  } catch (error) {
+    $("list-status").textContent = "Load failed";
+    showError(error.message);
+  }
+}
+
+function renderRequestList() {
+  const list = $("request-list");
+  if (!state.requests.length) {
+    list.innerHTML = `<p class="empty-state">No requests in the window.</p>`;
+    return;
+  }
+  list.innerHTML = state.requests
+    .map((item) => {
+      const selected = item.id === state.selectedId ? " selected" : "";
+      const statusClass = item.status_code >= 400 ? "bad" : item.error ? "warn" : "good";
+      const hit = item.first_match
+        ? `<div class="request-hit">${esc(item.first_match.path)} · ${esc(item.first_match.snippet).slice(0, 90)}</div>`
+        : "";
+      return `
+        <button type="button" class="request-card${selected}" data-request-id="${esc(item.id)}">
+          <div class="request-card-top">
+            <span class="request-model" title="${esc(item.model)}">${esc(shortModel(item.model) || "unknown model")}</span>
+            <span class="request-time">${esc(fmtTime(item.created_at))}</span>
+          </div>
+          <div class="request-card-meta">
+            <span><span class="status-dot ${statusClass}"></span> ${esc(shortProvider(item.provider))}</span>
+            <span>${item.messages} msgs · ~${fmtInt(item.tokens)} tok</span>
+          </div>
+          ${hit}
+        </button>`;
+    })
+    .join("");
+}
+
+async function selectRequest(requestId, { nodeId = "", tab = "" } = {}) {
+  if (!requestId) return;
+  state.selectedId = requestId;
+  state.selectedNode = "";
+  state.data = null;
+  state.analysis = null;
+  state.raw = null;
+  state.children.clear();
+  state.nodes.clear();
+  state.expanded.clear();
+  state.crossLoaded = false;
+  state.tab = tab || "overview";
+  $("welcome").hidden = true;
+  $("request-view").hidden = false;
+  $("detail").hidden = true;
+  $("detail-empty").hidden = false;
+  renderRequestList();
+  $("toolbar-meta").textContent = "Loading request…";
+  try {
+    const data = await api(`api/requests/${requestId}`, { marker: state.marker });
+    if (state.selectedId !== requestId) return;
+    state.data = data;
+    state.analysis = data.analysis;
+    state.nodes.clear();
+    state.children.clear();
+    indexNode(data.root);
+    indexChildren(data.root.id, data.root.children || []);
+    state.expanded.add(data.root.id);
+    // Open the message list one level by default; it is the most useful entry.
+    for (const child of data.root.children || []) {
+      if (child.kind === "section" && (child.meta.section === "messages" || child.meta.section === "input")) {
+        state.expanded.add(child.id);
+        if (!state.children.has(child.id)) {
+          const payload = await api(`api/requests/${requestId}/nodes`, { parent: child.id });
+          indexChildren(child.id, payload.children || []);
+        }
+      }
+    }
+    renderRequest();
+    setTab(state.tab || "overview", { syncHash: false });
+    if (nodeId) {
+      await openNode(nodeId, { switchTab: true });
+    } else {
+      updateHash();
+    }
+    loadCross(requestId);
+  } catch (error) {
+    showError(error.message);
+    $("toolbar-meta").textContent = "";
+  }
+}
+
+async function loadCross(requestId) {
+  try {
+    const analysis = await api(`api/requests/${requestId}/analysis`, { cross: 1, marker: state.marker });
+    if (state.selectedId !== requestId) return;
+    state.analysis = analysis;
+    state.crossLoaded = true;
+    renderStatus();
+    if (state.tab === "overview") renderOverview();
+  } catch (error) {
+    // Cross-request scan is best-effort; keep the fast analysis.
+    console.warn("cross scan failed", error);
+  }
+}
+
+function renderRequest() {
+  const { summary } = state.data;
+  $("request-title").textContent = summary.model || "unknown model";
+  $("request-provider").textContent = summary.provider || "unknown provider";
+  $("request-subtitle").textContent = `${fmtTime(summary.created_at)} · ${summary.request_id || summary.id} · ${summary.id}`;
+  const status = $("request-status");
+  const ok = summary.status_code > 0 && summary.status_code < 400;
+  status.textContent = `HTTP ${summary.status_code || "—"} · ${ok ? "ok" : "error"}`;
+  status.className = `live-state ${ok ? "good" : "bad"}`;
+  $("layers-count").textContent = fmtInt(state.analysis?.totals.nodes || 0);
+  $("messages-count").textContent = fmtInt(summary.messages || 0);
+  $("stream-count").textContent = fmtInt(state.analysis?.stream?.events || 0);
+  $("toolbar-meta").textContent = `${fmtInt(state.analysis?.totals.nodes || 0)} nodes · max depth ${state.analysis?.totals.max_depth || 0}`;
+  renderStatus();
+  renderOverview();
+  renderTree();
+}
+
+function statusCell(label, value, sub = "", className = "") {
+  return `
+    <div class="status-cell">
+      <div class="status-label">${esc(label)}</div>
+      <div class="status-value ${className}">${esc(value)}</div>
+      ${sub ? `<div class="status-sub">${esc(sub)}</div>` : ""}
+    </div>`;
+}
+
+function renderStatus() {
+  if (!state.data || !state.analysis) return;
+  const { summary } = state.data;
+  const totals = state.analysis.totals;
+  const markerHits = (state.analysis.marker_hits || []).length;
+  const tokenLabel = `~${fmtInt(totals.tokens)}`;
+  $("status-strip").innerHTML = [
+    statusCell("TOKENS", tokenLabel, "estimated"),
+    statusCell("CHARS", fmtInt(totals.chars), `serialized ${fmtInt(summary.chars)}`),
+    statusCell("MESSAGES", fmtInt(summary.messages), "input items"),
+    statusCell("TOOLS", fmtInt(summary.tools), "definitions"),
+    statusCell("DEPTH", fmtInt(totals.max_depth), `${fmtInt(totals.nodes)} nodes`),
+    statusCell("MARKER", markerHits ? fmtInt(markerHits) : "0", state.marker || "not set", markerHits ? "warning" : ""),
+  ].join("");
+}
+
+function renderOverview() {
+  if (!state.analysis) return;
+  renderComposition();
+  renderCurve();
+  renderTreemap();
+  renderTopTable();
+  renderFindings();
+}
+
+function renderComposition() {
+  const composition = state.analysis.composition;
+  const items = composition.items || [];
+  $("composition-total").textContent = `~${fmtInt(composition.total_tokens)} tokens`;
+  const bar = items
+    .filter((item) => item.tokens > 0)
+    .map((item) => {
+      const color = LAYER_COLORS[item.key] || "var(--muted)";
+      return `<span class="composition-seg" style="width:${(item.share * 100).toFixed(2)}%;background:${color}" title="${esc(item.label)} ${fmtPct(item.share)}"></span>`;
+    })
+    .join("");
+  const legend = items
+    .map((item) => {
+      const color = LAYER_COLORS[item.key] || "var(--muted)";
+      return `
+        <div class="composition-row">
+          <span class="composition-swatch" style="background:${color}"></span>
+          <span class="composition-name">${esc(item.label)}</span>
+          <span class="composition-value">${fmtInt(item.tokens)}</span>
+          <span class="composition-share">${fmtPct(item.share)}</span>
+        </div>`;
+    })
+    .join("");
+  const largest = items[0];
+  const note = largest
+    ? `Largest layer: ${largest.label} · ${fmtInt(largest.tokens)} tokens (${fmtPct(largest.share)})`
+    : "";
+  $("composition").innerHTML = `<div class="composition-bar">${bar}</div><div class="composition-legend">${legend}</div><div class="composition-note">${esc(note)}</div>`;
+}
+
+function renderCurve() {
+  const points = state.analysis.cumulative || [];
+  const host = $("curve");
+  if (!points.length) {
+    host.innerHTML = `<div class="empty-state">No messages.</div>`;
+    return;
+  }
+  const width = 720;
+  const height = 220;
+  const pad = { left: 46, right: 14, top: 12, bottom: 26 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const max = Math.max(1, points[points.length - 1].cumulative);
+  const x = (index) => pad.left + (points.length === 1 ? innerW / 2 : (index / (points.length - 1)) * innerW);
+  const y = (value) => pad.top + innerH - (value / max) * innerH;
+  const line = points.map((point, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(point.cumulative).toFixed(1)}`).join(" ");
+  const area = `${line} L${x(points.length - 1).toFixed(1)},${(pad.top + innerH).toFixed(1)} L${x(0).toFixed(1)},${(pad.top + innerH).toFixed(1)} Z`;
+  const grid = [0, 0.25, 0.5, 0.75, 1]
+    .map((ratio) => {
+      const gy = pad.top + innerH - ratio * innerH;
+      return `<line class="chart-grid" x1="${pad.left}" y1="${gy}" x2="${width - pad.right}" y2="${gy}"></line>
+        <text class="chart-label" x="${pad.left - 6}" y="${gy + 3}" text-anchor="end">${fmtCompact(max * ratio)}</text>`;
+    })
+    .join("");
+  const dots = points
+    .map((point, index) => {
+      const color = LAYER_COLORS[point.role] || "var(--muted)";
+      const tip = `#${point.index} ${point.role}\n${fmtInt(point.tokens)} tok · cumulative ${fmtInt(point.cumulative)}\n${point.label || ""}`;
+      return `<circle class="chart-dot" cx="${x(index).toFixed(1)}" cy="${y(point.cumulative).toFixed(1)}" r="3.4" fill="${color}" data-node="${esc(point.node_id)}" data-tip="${esc(tip)}"></circle>`;
+    })
+    .join("");
+  const xLabels = [0, Math.floor((points.length - 1) / 2), points.length - 1]
+    .filter((value, index, array) => array.indexOf(value) === index)
+    .map((index) => `<text class="chart-label" x="${x(index).toFixed(1)}" y="${height - 8}" text-anchor="middle">#${points[index].index}</text>`)
+    .join("");
+  host.innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Cumulative tokens by message">
+      ${grid}
+      <path class="chart-area" d="${area}"></path>
+      <path class="chart-line" d="${line}"></path>
+      ${dots}
+      ${xLabels}
+    </svg>`;
+}
+
+function layoutTreemap(items, x, y, width, height, vertical = true) {
+  if (!items.length) return [];
+  if (items.length === 1) return [{ ...items[0], x, y, width, height }];
+  const total = items.reduce((sum, item) => sum + item.tokens, 0) || 1;
+  let acc = 0;
+  let split = 0;
+  for (; split < items.length - 1; split += 1) {
+    acc += items[split].tokens;
+    if (acc >= total / 2) break;
+  }
+  const first = items.slice(0, split + 1);
+  const second = items.slice(split + 1);
+  const firstTotal = first.reduce((sum, item) => sum + item.tokens, 0);
+  const ratio = Math.max(0.12, Math.min(0.88, firstTotal / total));
+  if (vertical) {
+    return [
+      ...layoutTreemap(first, x, y, width * ratio, height, false),
+      ...layoutTreemap(second, x + width * ratio, y, width * (1 - ratio), height, false),
+    ];
+  }
+  return [
+    ...layoutTreemap(first, x, y, width, height * ratio, true),
+    ...layoutTreemap(second, x, y + height * ratio, width, height * (1 - ratio), true),
+  ];
+}
+
+function renderTreemap() {
+  const host = $("treemap");
+  const items = (state.analysis.top_nodes || []).filter((item) => item.tokens > 0).slice(0, 12);
+  if (!items.length) {
+    host.innerHTML = `<div class="empty-state">No large blocks.</div>`;
+    return;
+  }
+  const rects = layoutTreemap(items, 0, 0, 100, 100, true);
+  host.innerHTML = rects
+    .map((rect) => {
+      const color = KIND_COLORS[rect.kind] || "var(--strong)";
+      const tip = `${rect.kind} · ~${fmtInt(rect.tokens)} tok\n${rect.path}\n${rect.preview || ""}`;
+      return `<div class="treemap-cell" style="left:${rect.x}%;top:${rect.y}%;width:${rect.width}%;height:${rect.height}%;background:${color}" data-node="${esc(rect.node_id)}" data-tip="${esc(tip)}">
+        <div class="treemap-label">${esc(rect.label || rect.kind)}</div>
+        <div class="treemap-value">${fmtInt(rect.tokens)} tok</div>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderTopTable() {
+  const items = state.analysis.top_nodes || [];
+  if (!items.length) {
+    $("top-table").innerHTML = `<div class="empty-state">No large text blocks.</div>`;
+    return;
+  }
+  $("top-table").innerHTML = items
+    .map(
+      (item) => `
+      <button type="button" class="top-row" data-node="${esc(item.node_id)}">
+        <span class="top-label">
+          <span class="top-title">${esc(item.label || item.kind)}</span>
+          <span class="top-path">${esc(item.path)}</span>
+        </span>
+        <span class="top-tokens">${fmtInt(item.tokens)}</span>
+        <span class="top-share">${fmtPct(item.share)}</span>
+      </button>`
+    )
+    .join("");
+}
+
+function renderFindings() {
+  const items = state.analysis.anomalies || [];
+  $("findings-count").textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
+  if (!items.length) {
+    $("findings").innerHTML = `<div class="empty-state">No structural findings.</div>`;
+    return;
+  }
+  $("findings").innerHTML = items
+    .map(
+      (item) => `
+      <div class="finding" ${item.node_id ? `data-node="${esc(item.node_id)}" style="cursor:pointer"` : ""}>
+        <span class="finding-level ${esc(item.level)}">${esc(item.level)}</span>
+        <div class="finding-body">
+          <div class="finding-title">${esc(item.title)}</div>
+          <div class="finding-detail">${esc(item.detail)}</div>
+          ${item.path ? `<div class="finding-path">${esc(item.path)}</div>` : ""}
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+function renderTree() {
+  const host = $("tree");
+  if (!state.data) return;
+  const root = state.data.root;
+  if (state.treeFilter) {
+    const matches = state.treeMatches || [];
+    host.innerHTML = matches.length
+      ? matches.map((node) => treeRow(node, Math.min(node.depth, 8), false, true)).join("")
+      : `<div class="empty-state">No node matches in this request.</div>`;
+    return;
+  }
+  host.innerHTML = treeRow(root, 0, true);
+}
+
+let treeSearchTimer = null;
+
+async function searchNodes(query) {
+  if (!state.selectedId) return;
+  if (!query) {
+    state.treeMatches = null;
+    renderTree();
+    return;
+  }
+  try {
+    const payload = await api(`api/requests/${state.selectedId}/search`, { q: query, limit: 200 });
+    if (state.treeFilter !== query) return;
+    state.treeMatches = payload.matches || [];
+    renderTree();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function treeRow(node, depth, renderChildren = false, flat = false) {
+  const expanded = state.expanded.has(node.id);
+  const hasChildren = (node.children_count || 0) > 0;
+  const caret = hasChildren && !flat
+    ? `<span class="tree-caret" data-toggle="${esc(node.id)}">${expanded ? "▾" : "▸"}</span>`
+    : `<span class="tree-caret empty">·</span>`;
+  const kindClass = esc(node.kind);
+  const letter = KIND_LETTER[node.kind] || "·";
+  const role = node.role ? `<span class="tree-role">${esc(node.role)}</span>` : "";
+  const marker = (node.flags || []).includes("marker") ? `<span class="tree-mark">MARK</span>` : "";
+  const width = Math.max(2, Math.min(100, (node.tokens / Math.max(1, state.analysis?.totals.tokens || 1)) * 100));
+  const row = `
+    <button type="button" class="tree-row${state.selectedNode === node.id ? " selected" : ""}" data-node="${esc(node.id)}" style="padding-left:${8 + depth * 14}px">
+      ${caret}
+      <span class="tree-kind ${kindClass}">${esc(letter)}</span>
+      <span class="tree-label" title="${esc(node.path)}">${esc(node.label)}</span>
+      ${role}
+      ${marker}
+      <span class="tree-size"><span style="width:${width.toFixed(1)}%"></span></span>
+      <span class="tree-tokens">${fmtInt(node.tokens)}</span>
+    </button>`;
+  if (!expanded || !renderChildren) return row;
+  const children = state.children.get(node.id);
+  if (!children) {
+    loadChildren(node.id);
+    return `${row}<div class="tree-row" style="padding-left:${22 + depth * 14}px"><span class="muted small">Loading…</span></div>`;
+  }
+  return row + children.map((child) => treeRow(child, depth + 1, true)).join("");
+}
+
+async function loadChildren(nodeId) {
+  if (!state.selectedId || state.children.has(nodeId)) return;
+  try {
+    const payload = await api(`api/requests/${state.selectedId}/nodes`, { parent: nodeId });
+    indexChildren(nodeId, payload.children || []);
+    renderTree();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function ensureNode(nodeId) {
+  if (state.nodes.has(nodeId)) return state.nodes.get(nodeId);
+  const payload = await api(`api/requests/${state.selectedId}/node/${nodeId}`);
+  indexNode(payload.node);
+  return payload.node;
+}
+
+async function ensureVisible(nodeId) {
+  let node = await ensureNode(nodeId);
+  const parents = [];
+  let parentId = node.parent;
+  while (parentId) {
+    const parent = await ensureNode(parentId);
+    parents.push(parentId);
+    parentId = parent.parent;
+  }
+  for (const id of parents.reverse()) {
+    state.expanded.add(id);
+    if (!state.children.has(id)) {
+      const payload = await api(`api/requests/${state.selectedId}/nodes`, { parent: id });
+      indexChildren(id, payload.children || []);
+    }
+  }
+}
+
+async function openNode(nodeId, { switchTab = true } = {}) {
+  if (!state.selectedId || !nodeId) return;
+  if (switchTab) setTab("layers", { syncHash: false });
+  try {
+    await ensureVisible(nodeId);
+    state.selectedNode = nodeId;
+    renderTree();
+    await renderDetail(nodeId);
+    updateHash();
+    const selected = document.querySelector(`.tree-row[data-node="${CSS.escape(nodeId)}"]`);
+    if (selected) selected.scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function renderDetail(nodeId) {
+  const node = state.nodes.get(nodeId) || (await ensureNode(nodeId));
+  if (!node) return;
+  $("detail-empty").hidden = true;
+  $("detail").hidden = false;
+  $("detail-breadcrumb").innerHTML = `<b>${esc(node.label)}</b> · ${esc(node.path)}`;
+  const chips = [
+    ["kind", node.kind],
+    ["role", node.role || "—"],
+    ["chars", fmtInt(node.chars)],
+    ["tokens", `~${fmtInt(node.tokens)}`],
+    ["depth", node.depth],
+    ...(node.flags || []).map((flag) => ["flag", flag]),
+  ];
+  $("detail-meta").innerHTML = chips
+    .map(([label, value]) => `<span class="meta-chip ${node.role ? `role-${esc(node.role)}` : ""}">${esc(label)}: ${esc(value)}</span>`)
+    .join("");
+  $("detail-size").textContent = `${fmtInt(node.chars)} chars · ~${fmtInt(node.tokens)} tokens`;
+  const payload = await api(`api/requests/${state.selectedId}/node/${nodeId}`);
+  indexNode(payload.node);
+  const detail = payload.node;
+  const text = detail.text || "";
+  const container = $("detail-content");
+  if (!text && (detail.children_count || 0) > 0) {
+    if (!state.children.has(nodeId)) {
+      try {
+        const payloadChildren = await api(`api/requests/${state.selectedId}/nodes`, { parent: nodeId });
+        indexChildren(nodeId, payloadChildren.children || []);
+      } catch (error) {
+        console.warn("children load failed", error);
+      }
+    }
+    const children = state.children.get(nodeId) || [];
+    container.innerHTML = `
+      <div class="muted small">Container · ${fmtInt(detail.children_count)} children${detail.text_length ? ` · ${fmtInt(detail.text_length)} chars combined` : ""}</div>
+      ${children.length ? `<div class="detail-meta" style="padding:10px 0">${children
+        .slice(0, 80)
+        .map((child) => `<button type="button" class="meta-chip" data-node="${esc(child.id)}" style="cursor:pointer">${esc(child.label)} · ${fmtInt(child.tokens)} tok</button>`)
+        .join("")}</div>` : `<div class="muted small" style="margin-top:8px">Expand this node in the tree to load its children.</div>`}
+      ${detail.text_length ? `<button type="button" class="button compact raw-toggle" id="load-full">Load combined text (${fmtInt(detail.text_length)} chars)</button>` : ""}`;
+    const loadFull = $("load-full");
+    if (loadFull) loadFull.addEventListener("click", () => loadFullContent(nodeId));
+    return;
+  }
+  renderDetailText(container, detail, text);
+}
+
+function renderDetailText(container, detail, text) {
+  if (state.detailMode === "raw") {
+    container.innerHTML = `<pre>${esc(text)}</pre>`;
+    return;
+  }
+  const kind = detail.kind;
+  if (kind === "binary") {
+    container.innerHTML = `<div class="muted">Binary content · ${esc(detail.meta?.mime || detail.label)} · ${fmtInt(detail.meta?.bytes || 0)} bytes</div>`;
+    return;
+  }
+  if (looksJson(text)) {
+    container.innerHTML = `<pre>${highlightJson(text)}</pre>`;
+    return;
+  }
+  if (["markdown_section", "markdown_doc", "reminder", "text", "reasoning"].includes(kind) && /(^|\n)#{1,6}\s|```/.test(text)) {
+    container.innerHTML = renderMarkdown(text);
+    return;
+  }
+  container.innerHTML = `<pre>${esc(text)}</pre>`;
+  if (detail.text_truncated) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button compact raw-toggle";
+    button.textContent = `Load full text (${fmtInt(detail.text_length)} chars)`;
+    button.addEventListener("click", () => loadFullContent(detail.id));
+    container.appendChild(button);
+  }
+}
+
+async function loadFullContent(nodeId) {
+  try {
+    const payload = await api(`api/requests/${state.selectedId}/content/${nodeId}`);
+    const container = $("detail-content");
+    container.innerHTML = `<pre>${esc(payload.text)}</pre>`;
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function looksJson(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed || !["{", "["].includes(trimmed[0])) return false;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function highlightJson(text) {
+  const escaped = esc(text);
+  return escaped.replace(
+    /("(?:\\u[\da-fA-F]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+    (match) => {
+      if (match.startsWith('"')) {
+        if (match.endsWith(":")) return `<span class="json-key">${match}</span>`;
+        return `<span class="json-string">${match}</span>`;
+      }
+      if (/^(true|false|null)$/.test(match)) return `<span class="json-bool">${match}</span>`;
+      return `<span class="json-number">${match}</span>`;
+    }
+  );
+}
+
+function renderMarkdown(text) {
+  const parts = String(text).split(/```/);
+  return parts
+    .map((part, index) => {
+      if (index % 2 === 1) {
+        const lines = part.split("\n");
+        const language = lines[0].trim();
+        const code = lines.slice(1).join("\n");
+        return `<pre class="md-code" data-language="${esc(language)}">${esc(code)}</pre>`;
+      }
+      return part
+        .split(/\n{2,}/)
+        .map((block) => {
+          const trimmed = block.trim();
+          if (!trimmed) return "";
+          if (/^#{1,3}\s/.test(trimmed)) {
+            const level = Math.min(4, trimmed.match(/^#+/)[0].length + 1);
+            const title = trimmed.replace(/^#{1,6}\s+/, "");
+            return `<h${level}>${inlineMarkdown(title)}</h${level}>`;
+          }
+          if (/^[-*]\s/m.test(trimmed)) {
+            const items = trimmed
+              .split("\n")
+              .filter((line) => /^[-*]\s/.test(line))
+              .map((line) => `<div>• ${inlineMarkdown(line.replace(/^[-*]\s+/, ""))}</div>`)
+              .join("");
+            return `<div class="md-list">${items}</div>`;
+          }
+          return `<div>${inlineMarkdown(trimmed)}</div>`;
+        })
+        .join("");
+    })
+    .join("");
+}
+
+function inlineMarkdown(text) {
+  return esc(text)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+}
+
+function renderMessages() {
+  const points = state.analysis?.cumulative || [];
+  const host = $("messages");
+  if (!points.length) {
+    host.innerHTML = `<div class="empty-state">No messages.</div>`;
+    return;
+  }
+  host.innerHTML = points
+    .map((point) => {
+      const role = point.role || "other";
+      const tools = (point.tool_names || []).slice(0, 6).map((name) => `<span class="tool-chip">${esc(name)}</span>`).join("");
+      return `
+        <article class="message-card" data-node="${esc(point.node_id)}" title="Open in Layers">
+          <div class="message-head" data-node="${esc(point.node_id)}">
+            <span class="role-badge ${esc(role)}">${esc(role)}</span>
+            <span class="message-index">#${point.index}</span>
+            <span class="message-tools">${tools}</span>
+            <span class="message-stats"><span>~${fmtInt(point.tokens)} tok</span><span>${fmtInt(point.chars)} chars</span></span>
+          </div>
+          <div class="message-preview">${esc(point.label || "(empty)")}</div>
+        </article>`;
+    })
+    .join("");
+}
+
+async function ensureRaw() {
+  if (state.raw || !state.selectedId) return state.raw;
+  state.raw = await api(`api/requests/${state.selectedId}/raw`);
+  return state.raw;
+}
+
+function renderStream() {
+  const stream = state.analysis?.stream || {};
+  $("stream-summary").innerHTML = [
+    statusCell("EVENTS", fmtInt(stream.events), "raw chunks"),
+    statusCell("TEXT", fmtInt(stream.text_deltas), "content deltas"),
+    statusCell("REASONING", fmtInt(stream.reasoning_deltas), "reasoning deltas"),
+    statusCell("TOOL", fmtInt(stream.tool_call_deltas), "tool deltas"),
+    statusCell("ERRORS", fmtInt(stream.errors), stream.errors ? "check raw" : "none", stream.errors ? "bad" : ""),
+    statusCell("FINISH", stream.finish_reason || "—", stream.usage ? "usage present" : "no usage"),
+  ].join("");
+  const events = state.raw?.raw_events || [];
+  $("stream-note").textContent = events.length ? `${events.length} events · first 200 shown` : "Open this tab to load raw events";
+  const host = $("stream-events");
+  if (!events.length) {
+    host.innerHTML = `<div class="empty-state">No raw events stored for this request.</div>`;
+    return;
+  }
+  host.innerHTML = events
+    .slice(0, 200)
+    .map((event, index) => {
+      const text = JSON.stringify(event);
+      const type = eventType(event);
+      return `
+        <details class="event-row">
+          <summary>
+            <span class="event-index">${index}</span>
+            <span class="event-type">${esc(type)}</span>
+            <span class="event-size">${fmtDuration(text.length)}</span>
+          </summary>
+          <pre class="raw-json" style="max-height:260px;padding:8px 0 10px">${esc(text.slice(0, 20000))}</pre>
+        </details>`;
+    })
+    .join("");
+}
+
+function eventType(event) {
+  if (typeof event === "string") return "string";
+  if (!event || typeof event !== "object") return typeof event;
+  if (event.usage) return "usage";
+  if (event.error) return "error";
+  const choice = (event.choices || [])[0] || {};
+  const delta = choice.delta || {};
+  const keys = Object.keys(delta);
+  if (keys.length) return `delta: ${keys.join(",")}`;
+  if (choice.finish_reason) return `finish: ${choice.finish_reason}`;
+  if (event.type) return event.type;
+  return Object.keys(event).slice(0, 3).join(",") || "event";
+}
+
+async function renderRaw() {
+  const host = $("raw-json");
+  host.textContent = "Loading…";
+  try {
+    const raw = await ensureRaw();
+    const text = JSON.stringify(raw, null, 2);
+    host.textContent = text;
+    $("raw-size").textContent = fmtDuration(text.length);
+  } catch (error) {
+    host.textContent = error.message;
+  }
+}
+
+function setTab(tab, { syncHash = true } = {}) {
+  state.tab = tab;
+  for (const button of document.querySelectorAll(".tabs button")) {
+    button.setAttribute("aria-selected", button.dataset.view === tab ? "true" : "false");
+  }
+  for (const panel of ["overview", "layers", "messages", "stream", "raw"]) {
+    $(`${panel}-panel`).hidden = panel !== tab;
+  }
+  if (tab === "overview") renderOverview();
+  if (tab === "layers") renderTree();
+  if (tab === "messages") renderMessages();
+  if (tab === "stream") {
+    ensureRaw().then(renderStream).catch((error) => showError(error.message));
+  }
+  if (tab === "raw") renderRaw();
+  if (syncHash) updateHash();
+}
+
+async function exportRequest() {
+  if (!state.selectedId) return;
+  try {
+    const raw = await ensureRaw();
+    const payload = {
+      exported_at: new Date().toISOString(),
+      ...raw,
+      analysis: state.analysis,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ctxlens-${state.selectedId}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setupTooltip() {
+  const tip = $("tooltip");
+  document.addEventListener("mouseover", (event) => {
+    const target = event.target.closest("[data-tip]");
+    if (!target) return;
+    tip.textContent = target.dataset.tip;
+    tip.hidden = false;
+    const rect = target.getBoundingClientRect();
+    const left = Math.min(window.innerWidth - 400, Math.max(8, rect.left));
+    const top = Math.min(window.innerHeight - 120, rect.bottom + 8);
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  });
+  document.addEventListener("mouseout", (event) => {
+    if (event.target.closest("[data-tip]")) tip.hidden = true;
+  });
+}
+
+function bindEvents() {
+  $("theme").addEventListener("click", () => {
+    setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  });
+
+  $("toggle-sidebar").addEventListener("click", () => {
+    document.querySelector(".workspace").classList.toggle("sidebar-collapsed");
+  });
+
+  $("refresh").addEventListener("click", () => loadRequests());
+  let searchTimer = null;
+  $("search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadRequests(), 300);
+  });
+
+  $("auto-refresh").addEventListener("change", (event) => {
+    state.autoRefresh = event.target.checked;
+  });
+
+  $("request-list").addEventListener("click", (event) => {
+    const card = event.target.closest("[data-request-id]");
+    if (card) selectRequest(card.dataset.requestId);
+  });
+
+  for (const button of document.querySelectorAll(".tabs button")) {
+    button.addEventListener("click", () => setTab(button.dataset.view));
+  }
+
+  $("tree").addEventListener("click", async (event) => {
+    const toggle = event.target.closest("[data-toggle]");
+    if (toggle) {
+      event.stopPropagation();
+      const id = toggle.dataset.toggle;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else {
+        state.expanded.add(id);
+        if (!state.children.has(id)) await loadChildren(id);
+      }
+      renderTree();
+      return;
+    }
+    const row = event.target.closest(".tree-row[data-node]");
+    if (row) await openNode(row.dataset.node);
+  });
+
+  $("tree-search").addEventListener("input", (event) => {
+    state.treeFilter = event.target.value.trim();
+    state.treeMatches = null;
+    clearTimeout(treeSearchTimer);
+    treeSearchTimer = setTimeout(() => searchNodes(state.treeFilter), 250);
+    renderTree();
+  });
+
+  $("tree-collapse").addEventListener("click", () => {
+    state.expanded.clear();
+    if (state.data) state.expanded.add(state.data.root.id);
+    renderTree();
+  });
+
+  $("detail-copy-path").addEventListener("click", async () => {
+    const node = state.nodes.get(state.selectedNode);
+    if (node) await copyText(node.path);
+  });
+
+  $("mode-rendered").addEventListener("click", () => {
+    state.detailMode = "rendered";
+    $("mode-rendered").classList.add("active");
+    $("mode-raw").classList.remove("active");
+    if (state.selectedNode) renderDetail(state.selectedNode);
+  });
+
+  $("mode-raw").addEventListener("click", () => {
+    state.detailMode = "raw";
+    $("mode-raw").classList.add("active");
+    $("mode-rendered").classList.remove("active");
+    if (state.selectedNode) renderDetail(state.selectedNode);
+  });
+
+  $("detail-content").addEventListener("click", (event) => {
+    const target = event.target.closest("[data-node]");
+    if (target) openNode(target.dataset.node);
+  });
+
+  $("overview-panel").addEventListener("click", (event) => {
+    const target = event.target.closest("[data-node]");
+    if (target) openNode(target.dataset.node);
+  });
+
+  $("messages-panel").addEventListener("click", (event) => {
+    const target = event.target.closest("[data-node]");
+    if (target) openNode(target.dataset.node);
+  });
+
+  $("copy-link").addEventListener("click", async () => {
+    if (!state.selectedId) return;
+    const url = `${window.location.origin}${window.location.pathname}${hashFor(state.selectedId, state.selectedNode, state.tab)}`;
+    if (!(await copyText(url))) showError("Clipboard unavailable");
+  });
+
+  $("export").addEventListener("click", exportRequest);
+
+  $("copy-report").addEventListener("click", async () => {
+    if (!state.selectedId) return;
+    try {
+      const response = await fetch(apiUrl(`api/requests/${state.selectedId}/report.md`, { marker: state.marker }));
+      const text = await response.text();
+      if (!(await copyText(text))) throw new Error("Clipboard unavailable");
+      $("toolbar-meta").textContent = "Report copied to clipboard";
+      setTimeout(() => {
+        if (state.analysis) {
+          $("toolbar-meta").textContent = `${fmtInt(state.analysis.totals.nodes)} nodes · max depth ${state.analysis.totals.max_depth}`;
+        }
+      }, 2200);
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+
+  $("marker-new").addEventListener("click", generateMarker);
+  $("welcome-mark").addEventListener("click", generateMarker);
+  $("marker-find").addEventListener("click", findMarker);
+  $("marker-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") findMarker();
+  });
+
+  $("marker-status").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-target]");
+    if (!button) return;
+    const target = button.dataset.target === "first" ? state.markerMatches[0] : state.markerMatches[state.markerMatches.length - 1];
+    if (target) selectRequest(target.id);
+  });
+
+  $("welcome-latest").addEventListener("click", () => {
+    if (state.requests[0]) selectRequest(state.requests[0].id);
+  });
+
+  $("raw-copy").addEventListener("click", async () => {
+    const raw = await ensureRaw();
+    if (!(await copyText(JSON.stringify(raw, null, 2)))) showError("Clipboard unavailable");
+  });
+
+  $("raw-download").addEventListener("click", exportRequest);
+
+  window.addEventListener("hashchange", () => {
+    const parsed = parseHash();
+    if (parsed.requestId && parsed.requestId !== state.selectedId) {
+      selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
+    } else if (parsed.requestId && parsed.nodeId && parsed.nodeId !== state.selectedNode) {
+      openNode(parsed.nodeId, { switchTab: false });
+    } else if (parsed.requestId && parsed.tab && parsed.tab !== state.tab) {
+      setTab(parsed.tab, { syncHash: false });
+    }
+  });
+}
+
+async function generateMarker() {
+  try {
+    const payload = await api("api/marker");
+    state.marker = payload.marker;
+    $("marker-input").value = payload.marker;
+    $("marker-status").textContent = "已生成，粘贴到 prompt 或让工具输出包含它";
+    await copyText(payload.marker);
+    if (state.selectedId) selectRequest(state.selectedId, { nodeId: state.selectedNode, tab: state.tab });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function findMarker() {
+  const marker = $("marker-input").value.trim();
+  if (!marker) {
+    $("marker-status").textContent = "先输入或生成一个标记";
+    return;
+  }
+  $("marker-status").textContent = "Searching…";
+  try {
+    const payload = await api("api/find", { marker, since_minutes: 180 });
+    state.marker = marker;
+    const matches = payload.matches || [];
+    if (!matches.length) {
+      $("marker-status").textContent = "最近 3 小时内没有命中";
+      return;
+    }
+    state.markerMatches = matches;
+    const label = matches.length >= 50 ? "50+ 条命中" : `${matches.length} 条命中`;
+    $("marker-status").innerHTML = `${label} · <button type="button" class="marker-target" data-target="first">first</button> / <button type="button" class="marker-target" data-target="latest">latest</button>`;
+    const target = payload.latest || matches[0];
+    await selectRequest(target.id);
+  } catch (error) {
+    $("marker-status").textContent = error.message;
+  }
+}
+
+async function init() {
+  initTheme();
+  setupTooltip();
+  bindEvents();
+  await loadRequests();
+  const parsed = parseHash();
+  if (parsed.requestId) {
+    await selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
+  }
+  setInterval(() => {
+    if (state.autoRefresh && !document.hidden) loadRequests({ silent: true });
+  }, 15000);
+}
+
+init();
