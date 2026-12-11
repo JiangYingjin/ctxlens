@@ -7,7 +7,7 @@ and see where the token budget actually goes.
 - Raw data: llm-gateway MongoDB `default.chat_raw_stream_logs` (2h TTL).
 - Locate: `ctxlens mark` → put the marker into a prompt → `ctxlens find <marker>`.
 - Analyze: `ctxlens report <id>` or the web UI (`ctxlens serve`).
-- UI: `http://127.0.0.1:8058/` (local only by default).
+- UI: `https://lg.jyj.cx/context/` (Authelia) or `http://127.0.0.1:8058/` locally.
 - Full design/ops notes: [`docs/README.md`](docs/README.md).
 
 ## Quick start
@@ -52,8 +52,9 @@ available and a CJK-aware heuristic otherwise.
 ## Security
 
 Raw request bodies contain prompts, paths and potentially credentials. The
-server binds to `127.0.0.1` by default. Do not expose it publicly without an
-authenticating reverse proxy. Use an SSH tunnel or bind Tailscale explicitly.
+process binds to `127.0.0.1` only. The public entry is
+`https://lg.jyj.cx/context/`, protected by OpenResty + Authelia `one_factor`;
+do not expose port 8058 directly. Use an SSH tunnel for local-only access.
 
 ## Visual language
 
