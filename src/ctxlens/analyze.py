@@ -40,7 +40,19 @@ _TOP_KINDS = {
     "reasoning",
     "persisted_ref",
     "embedded_xml",
+    "json",
 }
+
+# Messages whose own text is the content (v2 folds plain text onto the message).
+_FLAT_KINDS = {"message", "tool_result"}
+
+
+def _attr(node: dict, key: str) -> str:
+    attrs = node.get("meta", {}).get("attrs") or {}
+    value = attrs.get(key)
+    if value:
+        return str(value)
+    return str(node.get("meta", {}).get(key) or "")
 
 
 def _digest(text: str) -> str:
@@ -65,7 +77,7 @@ def _tool_names(node: dict, tree: Tree) -> list[str]:
         if not current:
             continue
         if current["kind"] == "tool_call":
-            name = current["meta"].get("name") or current["label"]
+            name = _attr(current, "name") or current["label"]
             if name and name not in names:
                 names.append(str(name))
         stack.extend(current["children"])
@@ -134,7 +146,8 @@ def top_nodes(tree: Tree, limit: int = 15) -> list[dict]:
     root_tokens = max(1, tree.nodes[tree.root_id]["tokens"])
     candidates = []
     for node in tree.nodes.values():
-        if node["kind"] not in _TOP_KINDS:
+        flat_message = node["kind"] in _FLAT_KINDS and node.get("own_chars", 0) >= 200
+        if node["kind"] not in _TOP_KINDS and not flat_message:
             continue
         if node["chars"] < 200:
             continue
@@ -309,15 +322,17 @@ def anomalies(tree: Tree, doc: dict, *, marker: str = "", cross: dict | None = N
     tool_results: dict[str, dict] = {}
     for node in tree.nodes.values():
         if node["kind"] == "tool_call":
-            call_id = str(node["meta"].get("id") or "")
+            call_id = _attr(node, "id")
             if call_id:
                 tool_calls[call_id] = node
         if node["kind"] == "tool_result":
-            call_id = str(node["meta"].get("tool_call_id") or "")
+            call_id = _attr(node, "tool_call_id")
             if call_id:
                 tool_results[call_id] = node
 
-        if node["kind"] in {"text", "markdown_section", "code"}:
+        if node["kind"] in {"text", "markdown_section", "code"} or (
+            node["kind"] in _FLAT_KINDS and node.get("own_chars", 0) > 0
+        ):
             if node["chars"] >= 50_000:
                 add(
                     "warn",

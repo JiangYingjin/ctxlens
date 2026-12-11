@@ -1,13 +1,16 @@
-from ctxlens.tree import build_tree
+import json
+
+from ctxlens.tree import MAX_DEPTH, build_tree
 
 
 def test_tree_semantic_kinds(body):
     tree = build_tree(body, model="test-model", marker="CTXLENS-TESTMARKER01")
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert {"request", "section", "message", "tool_result", "tool_call", "tool_def"} <= kinds
-    assert {"reminder_group", "reminder", "persisted_ref", "embedded_json", "markdown_doc"} <= kinds
+    assert {"reminder_group", "persisted_ref", "embedded_json", "markdown_doc"} <= kinds
     assert "binary" in kinds
     assert "markdown_section" in kinds
+    assert "scalar" not in kinds
     assert len(tree.message_nodes()) == 9
 
 
@@ -20,7 +23,7 @@ def test_tree_tokens_ignore_inline_images(body):
     binary = [node for node in tree.nodes.values() if node["kind"] == "binary"]
     assert len(binary) == 1
     assert binary[0]["tokens"] == 0
-    assert binary[0]["meta"]["mime"] == "image/png"
+    assert binary[0]["meta"]["attrs"]["mime"] == "image/png"
 
 
 def test_tree_paths_and_content(body):
@@ -42,10 +45,126 @@ def test_tree_tool_arguments_are_json(body):
     call = next(node for node in tree.nodes.values() if node["kind"] == "tool_call")
     children = [tree.nodes[child] for child in call["children"]]
     json_child = next(node for node in children if node["kind"] == "embedded_json")
-    assert json_child["children_count"] > 0
-    command = tree.find_path(json_child["path"] + "~json.command")
-    assert command is not None
-    assert "ls -la" in tree.content(command["id"])
+    # Short scalar arguments become chips, not one node per key.
+    assert json_child["meta"]["attrs"]["command"] == "ls -la"
+    assert "ls -la" in tree.content(json_child["id"])
+    assert tree.find_path("$.messages[2].tool_calls[0].arguments") is not None
+
+
+def test_tree_metadata_is_not_content(body):
+    tree = build_tree(body, model="test-model")
+    for node in tree.nodes.values():
+        assert node["kind"] != "scalar"
+        assert node["label"] not in {"role", "type", "name", "id", "tool_call_id"}
+    messages = tree.message_nodes()
+    assert all(message["meta"]["attrs"]["role"] for message in messages)
+    tool_result = next(message for message in messages if message["kind"] == "tool_result")
+    assert tool_result["meta"]["attrs"]["tool_call_id"] == "call_1"
+    tool_call = next(node for node in tree.nodes.values() if node["kind"] == "tool_call")
+    assert tool_call["meta"]["attrs"]["id"] == "call_1"
+    assert tool_call["meta"]["attrs"]["name"] == "Bash"
+
+
+def test_tree_plain_message_content_is_flat(body):
+    tree = build_tree(body, model="test-model")
+    message = tree.find_path("$.messages[0]")
+    assert message["kind"] == "message"
+    assert message["children_count"] == 0
+    assert "helpful agent" in tree.content(message["id"])
+    # The documented ``--path`` for the content still resolves.
+    content = tree.find_path("$.messages[0].content")
+    assert content is not None
+    assert content["id"] == message["id"]
+
+
+def test_tree_single_reminder_folds():
+    tree = build_tree(
+        {"messages": [{"role": "user", "content": "<system-reminder>\nhost: server\n</system-reminder>"}]},
+        model="test-model",
+    )
+    kinds = {node["kind"] for node in tree.nodes.values()}
+    assert "reminder_group" not in kinds
+    message = tree.find_path("$.messages[0]")
+    assert message["children_count"] == 1
+    reminder = tree.nodes[message["id"]]["children"][0]
+    assert tree.nodes[reminder]["meta"]["wrapper"] == "system-reminder"
+    assert "host: server" in tree.content(reminder)
+
+
+def test_tree_single_content_block_folds():
+    markdown = "## A\n" + "a" * 900 + "\n\n## B\n" + "b" * 900
+    tree = build_tree(
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": markdown}]}]},
+        model="test-model",
+    )
+    kinds = {node["kind"] for node in tree.nodes.values()}
+    assert "content_blocks" not in kinds
+    doc = tree.find_path("$.messages[0].content")
+    assert doc["kind"] == "markdown_doc"
+    assert doc["meta"]["wrapper"] == "content_blocks"
+
+
+def test_tree_markdown_heading_without_body_is_not_a_node():
+    text = (
+        "## Intro\n" + "intro body " * 40 + "\n\n"
+        + "## README\n\n"
+        + "## Usage\n" + "usage body " * 40 + "\n"
+    )
+    tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
+    labels = {node["label"] for node in tree.nodes.values()}
+    assert "README" not in labels
+    assert "Intro" in labels
+    assert "Usage" in labels
+    doc = tree.find_path("$.messages[0].content")
+    assert "## README" in doc["meta"]["attrs"]["headings_without_body"]
+    sections = [node for node in tree.nodes.values() if node["kind"] == "markdown_section"]
+    assert all(node["chars"] > len(node["label"]) for node in sections)
+
+
+def test_tree_tool_schema_depth_is_limited():
+    schema = {"type": "object"}
+    cursor = schema
+    for _ in range(8):
+        child = {"type": "object", "properties": {}}
+        cursor["properties"] = {"level": child}
+        cursor = child
+    body = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function", "function": {"name": "Deep", "parameters": schema}}],
+    }
+    tree = build_tree(body, model="test-model")
+    assert max(node["depth"] for node in tree.nodes.values()) <= MAX_DEPTH
+    folded = [node for node in tree.nodes.values() if node["meta"].get("folded") == "depth"]
+    assert folded
+    assert all(node["children_count"] == 0 for node in folded)
+
+
+def test_tree_empty_text_produces_no_node():
+    body = {
+        "messages": [
+            {"role": "assistant", "content": ""},
+            {"role": "assistant", "content": "   \n\t "},
+            {"role": "user", "content": "hello"},
+        ]
+    }
+    tree = build_tree(body, model="test-model")
+    first = tree.find_path("$.messages[0]")
+    second = tree.find_path("$.messages[1]")
+    assert first["children_count"] == 0
+    assert first["meta"].get("empty") is True
+    assert second["children_count"] == 0
+    assert second["meta"].get("empty") is True
+    assert not any(node["kind"] == "text" for node in tree.nodes.values())
+
+
+def test_tree_deeply_nested_content_respects_max_depth():
+    nested = {"leaf": "value"}
+    for index in range(10):
+        nested = {f"level{index}": nested}
+    body = {"messages": [{"role": "user", "content": json.dumps(nested)}]}
+    tree = build_tree(body, model="test-model")
+    assert max(node["depth"] for node in tree.nodes.values()) <= MAX_DEPTH
+    assert any(node["kind"] == "json" for node in tree.nodes.values())
 
 
 def test_tree_deterministic(body):

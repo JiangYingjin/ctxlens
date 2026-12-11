@@ -57,6 +57,7 @@ const KIND_LETTER = {
   reminder_group: "!",
   persisted_ref: "P",
   embedded_json: "J",
+  json: "J",
   embedded_xml: "X",
   content_blocks: "B",
   object: "{}",
@@ -334,6 +335,7 @@ function renderRequest() {
   renderStatus();
   renderOverview();
   renderTree();
+  syncLayersHeight();
 }
 
 function statusCell(label, value, sub = "", className = "") {
@@ -636,6 +638,20 @@ async function ensureVisible(nodeId) {
   }
 }
 
+function scrollTreeRowIntoView(row) {
+  // Scroll the tree container only. scrollIntoView() also scrolls the page,
+  // which pushed the run header out of view on short viewports.
+  const host = $("tree");
+  if (!host) return;
+  const rowTop = row.offsetTop;
+  const rowBottom = rowTop + row.offsetHeight;
+  if (rowTop < host.scrollTop) {
+    host.scrollTop = Math.max(0, rowTop - 4);
+  } else if (rowBottom > host.scrollTop + host.clientHeight) {
+    host.scrollTop = rowBottom - host.clientHeight + 4;
+  }
+}
+
 async function openNode(nodeId, { switchTab = true } = {}) {
   if (!state.selectedId || !nodeId) return;
   if (switchTab) setTab("layers", { syncHash: false });
@@ -646,10 +662,15 @@ async function openNode(nodeId, { switchTab = true } = {}) {
     await renderDetail(nodeId);
     updateHash();
     const selected = document.querySelector(`.tree-row[data-node="${CSS.escape(nodeId)}"]`);
-    if (selected) selected.scrollIntoView({ block: "nearest" });
+    if (selected) scrollTreeRowIntoView(selected);
   } catch (error) {
     showError(error.message);
   }
+}
+
+function detailChip(label, value, role = "") {
+  const roleClass = label === "role" && role ? `role-${esc(role)}` : "";
+  return `<span class="meta-chip ${roleClass}">${esc(label)}: ${esc(value)}</span>`;
 }
 
 async function renderDetail(nodeId) {
@@ -658,16 +679,20 @@ async function renderDetail(nodeId) {
   $("detail-empty").hidden = true;
   $("detail").hidden = false;
   $("detail-breadcrumb").innerHTML = `<b>${esc(node.label)}</b> · ${esc(node.path)}`;
+  const attrs = node.meta?.attrs || {};
   const chips = [
     ["kind", node.kind],
-    ["role", node.role || "—"],
+    ...(node.meta?.wrapper ? [["wrapper", node.meta.wrapper]] : []),
+    ...(node.role ? [["role", node.role]] : []),
+    ...Object.entries(attrs)
+      .filter(([label]) => !(label === "role" && node.role))
+      .map(([label, value]) => [label, value]),
     ["chars", fmtInt(node.chars)],
     ["tokens", `~${fmtInt(node.tokens)}`],
-    ["depth", node.depth],
     ...(node.flags || []).map((flag) => ["flag", flag]),
   ];
   $("detail-meta").innerHTML = chips
-    .map(([label, value]) => `<span class="meta-chip ${node.role ? `role-${esc(node.role)}` : ""}">${esc(label)}: ${esc(value)}</span>`)
+    .map(([label, value]) => detailChip(label, value, node.role))
     .join("");
   $("detail-size").textContent = `${fmtInt(node.chars)} chars · ~${fmtInt(node.tokens)} tokens`;
   const payload = await api(`api/requests/${state.selectedId}/node/${nodeId}`);
@@ -675,7 +700,16 @@ async function renderDetail(nodeId) {
   const detail = payload.node;
   const text = detail.text || "";
   const container = $("detail-content");
-  if (!text && (detail.children_count || 0) > 0) {
+  container.innerHTML = "";
+  const textHost = document.createElement("div");
+  textHost.className = "detail-text";
+  if (text) {
+    renderDetailText(textHost, detail, text);
+  } else if (!(detail.children_count || 0)) {
+    textHost.innerHTML = `<div class="muted small">No content on this node.</div>`;
+  }
+  container.appendChild(textHost);
+  if ((detail.children_count || 0) > 0) {
     if (!state.children.has(nodeId)) {
       try {
         const payloadChildren = await api(`api/requests/${state.selectedId}/nodes`, { parent: nodeId });
@@ -684,19 +718,30 @@ async function renderDetail(nodeId) {
         console.warn("children load failed", error);
       }
     }
-    const children = state.children.get(nodeId) || [];
-    container.innerHTML = `
-      <div class="muted small">Container · ${fmtInt(detail.children_count)} children${detail.text_length ? ` · ${fmtInt(detail.text_length)} chars combined` : ""}</div>
-      ${children.length ? `<div class="detail-meta" style="padding:10px 0">${children
-        .slice(0, 80)
-        .map((child) => `<button type="button" class="meta-chip" data-node="${esc(child.id)}" style="cursor:pointer">${esc(child.label)} · ${fmtInt(child.tokens)} tok</button>`)
-        .join("")}</div>` : `<div class="muted small" style="margin-top:8px">Expand this node in the tree to load its children.</div>`}
-      ${detail.text_length ? `<button type="button" class="button compact raw-toggle" id="load-full">Load combined text (${fmtInt(detail.text_length)} chars)</button>` : ""}`;
-    const loadFull = $("load-full");
-    if (loadFull) loadFull.addEventListener("click", () => loadFullContent(nodeId));
-    return;
+    container.appendChild(renderChildrenBlock(nodeId, detail.children_count));
   }
-  renderDetailText(container, detail, text);
+}
+
+function renderChildrenBlock(nodeId, total) {
+  const children = state.children.get(nodeId) || [];
+  const block = document.createElement("div");
+  block.className = "detail-children";
+  const heading = `<div class="detail-children-head">${fmtInt(total)} child${total === 1 ? "" : "ren"} · click to open</div>`;
+  if (!children.length) {
+    block.innerHTML = `${heading}<div class="muted small" style="margin-top:8px">Expand this node in the tree to load its children.</div>`;
+    return block;
+  }
+  block.innerHTML = `${heading}<div class="detail-meta detail-children-list">${children
+    .map((child) => {
+      const letter = KIND_LETTER[child.kind] || "·";
+      return `<button type="button" class="meta-chip child-chip" data-node="${esc(child.id)}">
+        <span class="tree-kind ${esc(child.kind)}">${esc(letter)}</span>
+        <span class="child-chip-label" title="${esc(child.path)}">${esc(child.label)}</span>
+        <span class="child-chip-meta">${fmtInt(child.chars)} ch · ~${fmtInt(child.tokens)} tok</span>
+      </button>`;
+    })
+    .join("")}</div>`;
+  return block;
 }
 
 function renderDetailText(container, detail, text) {
@@ -713,7 +758,7 @@ function renderDetailText(container, detail, text) {
     container.innerHTML = `<pre>${highlightJson(text)}</pre>`;
     return;
   }
-  if (["markdown_section", "markdown_doc", "reminder", "text", "reasoning"].includes(kind) && /(^|\n)#{1,6}\s|```/.test(text)) {
+  if (["markdown_section", "markdown_doc", "reminder", "text", "reasoning", "message", "tool_result", "tool_def"].includes(kind) && /(^|\n)#{1,6}\s|```/.test(text)) {
     container.innerHTML = renderMarkdown(text);
     return;
   }
@@ -723,16 +768,16 @@ function renderDetailText(container, detail, text) {
     button.type = "button";
     button.className = "button compact raw-toggle";
     button.textContent = `Load full text (${fmtInt(detail.text_length)} chars)`;
-    button.addEventListener("click", () => loadFullContent(detail.id));
+    button.addEventListener("click", () => loadFullContent(detail.id, container));
     container.appendChild(button);
   }
 }
 
-async function loadFullContent(nodeId) {
+async function loadFullContent(nodeId, host = null) {
   try {
     const payload = await api(`api/requests/${state.selectedId}/content/${nodeId}`);
-    const container = $("detail-content");
-    container.innerHTML = `<pre>${esc(payload.text)}</pre>`;
+    const target = host || $("detail-content");
+    target.innerHTML = `<pre>${esc(payload.text)}</pre>`;
   } catch (error) {
     showError(error.message);
   }
@@ -765,38 +810,70 @@ function highlightJson(text) {
 }
 
 function renderMarkdown(text) {
-  const parts = String(text).split(/```/);
-  return parts
-    .map((part, index) => {
-      if (index % 2 === 1) {
-        const lines = part.split("\n");
-        const language = lines[0].trim();
-        const code = lines.slice(1).join("\n");
-        return `<pre class="md-code" data-language="${esc(language)}">${esc(code)}</pre>`;
+  // Line-based renderer: every source line must survive into the DOM. An
+  // earlier block-split version dropped non-bullet lines inside list blocks
+  // (a 26KB AGENTS.md section rendered as 7.7KB), which made "Rendered" look
+  // truncated even though the data was intact.
+  const lines = String(text).split("\n");
+  const out = [];
+  let fence = null;
+  let list = [];
+  let para = [];
+  const flushList = () => {
+    if (!list.length) return;
+    out.push(`<div class="md-list">${list.map((item) => `<div>• ${inlineMarkdown(item)}</div>`).join("")}</div>`);
+    list = [];
+  };
+  const flushPara = () => {
+    if (!para.length) return;
+    out.push(`<div class="md-p">${inlineMarkdown(para.join("\n"))}</div>`);
+    para = [];
+  };
+  const flushAll = () => {
+    flushList();
+    flushPara();
+  };
+  for (const line of lines) {
+    if (fence) {
+      if (/^```/.test(line)) {
+        out.push(`<pre class="md-code" data-language="${esc(fence.language)}">${esc(fence.lines.join("\n"))}</pre>`);
+        fence = null;
+      } else {
+        fence.lines.push(line);
       }
-      return part
-        .split(/\n{2,}/)
-        .map((block) => {
-          const trimmed = block.trim();
-          if (!trimmed) return "";
-          if (/^#{1,3}\s/.test(trimmed)) {
-            const level = Math.min(4, trimmed.match(/^#+/)[0].length + 1);
-            const title = trimmed.replace(/^#{1,6}\s+/, "");
-            return `<h${level}>${inlineMarkdown(title)}</h${level}>`;
-          }
-          if (/^[-*]\s/m.test(trimmed)) {
-            const items = trimmed
-              .split("\n")
-              .filter((line) => /^[-*]\s/.test(line))
-              .map((line) => `<div>• ${inlineMarkdown(line.replace(/^[-*]\s+/, ""))}</div>`)
-              .join("");
-            return `<div class="md-list">${items}</div>`;
-          }
-          return `<div>${inlineMarkdown(trimmed)}</div>`;
-        })
-        .join("");
-    })
-    .join("");
+      continue;
+    }
+    const fenceStart = line.match(/^```(.*)$/);
+    if (fenceStart) {
+      flushAll();
+      fence = { language: fenceStart[1].trim(), lines: [] };
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushAll();
+      const level = Math.min(4, heading[1].length + 1);
+      out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bullet) {
+      flushPara();
+      list.push(bullet[1]);
+      continue;
+    }
+    if (!line.trim()) {
+      flushAll();
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  if (fence) {
+    out.push(`<pre class="md-code" data-language="${esc(fence.language)}">${esc(fence.lines.join("\n"))}</pre>`);
+  }
+  flushAll();
+  return out.join("");
 }
 
 function inlineMarkdown(text) {
@@ -899,6 +976,19 @@ async function renderRaw() {
   }
 }
 
+function syncLayersHeight() {
+  // The tree/detail panes need a definite height for their inner scrollbars.
+  // Measure the real chrome above them so the page itself never needs to
+  // scroll (the CSS calc() is only a fallback for first paint).
+  const layout = document.querySelector(".layers-layout");
+  if (!layout || !layout.offsetParent) return;
+  const main = document.querySelector(".main");
+  const padBottom = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+  const top = layout.getBoundingClientRect().top + window.scrollY;
+  const height = Math.max(380, window.innerHeight - top - padBottom - 6);
+  document.documentElement.style.setProperty("--layers-height", `${Math.round(height)}px`);
+}
+
 function setTab(tab, { syncHash = true } = {}) {
   state.tab = tab;
   for (const button of document.querySelectorAll(".tabs button")) {
@@ -908,7 +998,10 @@ function setTab(tab, { syncHash = true } = {}) {
     $(`${panel}-panel`).hidden = panel !== tab;
   }
   if (tab === "overview") renderOverview();
-  if (tab === "layers") renderTree();
+  if (tab === "layers") {
+    renderTree();
+    syncLayersHeight();
+  }
   if (tab === "messages") renderMessages();
   if (tab === "stream") {
     ensureRaw().then(renderStream).catch((error) => showError(error.message));
@@ -1168,6 +1261,9 @@ async function init() {
   if (parsed.requestId) {
     await selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
   }
+  window.addEventListener("resize", () => {
+    if (state.tab === "layers") syncLayersHeight();
+  });
   setInterval(() => {
     if (state.autoRefresh && !document.hidden) loadRequests({ silent: true });
   }, 15000);

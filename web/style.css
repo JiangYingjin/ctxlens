@@ -1090,17 +1090,24 @@ p {
 /* Layers */
 .layers-layout {
   display: grid;
-  grid-template-columns: minmax(360px, 42%) minmax(0, 1fr);
+  /* Tree is navigation, detail is the content: keep the tree narrow enough
+     that the reading pane owns at least ~68% of the width. */
+  grid-template-columns: clamp(300px, 30%, 320px) minmax(0, 1fr);
   gap: 12px;
-  min-height: 620px;
+  align-items: stretch;
 }
 
 .tree-pane,
 .detail-pane {
   display: flex;
   flex-direction: column;
-  min-height: 620px;
-  max-height: calc(100vh - 260px);
+  /* A definite height is what makes the inner scroll containers work; a
+     max-height alone lets the content push the pane and get clipped by
+     .panel { overflow: hidden }. */
+  height: var(--layers-height, calc(100vh - 240px));
+  min-height: 420px;
+  max-height: none;
+  overflow: hidden;
 }
 
 .tree-toolbar {
@@ -1253,6 +1260,17 @@ p {
 }
 
 /* Detail */
+.detail-pane > #detail {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.detail-pane > #detail-empty {
+  flex: 1;
+}
+
 .detail-head {
   display: flex;
   align-items: center;
@@ -1326,6 +1344,56 @@ p {
   background: var(--amber-soft);
 }
 
+.detail-children {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.detail-children-head {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.detail-children-list {
+  padding: 8px 0 0;
+}
+
+.child-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.child-chip:hover {
+  border-color: var(--accent);
+}
+
+.child-chip-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+
+.child-chip-meta {
+  color: var(--muted);
+  font-size: 9px;
+  flex: none;
+}
+
+.detail-text {
+  min-width: 0;
+}
+
 .detail-toolbar {
   display: flex;
   align-items: center;
@@ -1361,8 +1429,10 @@ p {
 }
 
 .detail-content {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 12px;
   font-family: var(--font-mono);
   font-size: 11px;
@@ -1370,6 +1440,30 @@ p {
   color: var(--secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.detail-content::-webkit-scrollbar,
+.tree::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.detail-content::-webkit-scrollbar-track,
+.tree::-webkit-scrollbar-track {
+  background: var(--subtle);
+}
+
+.detail-content::-webkit-scrollbar-thumb,
+.tree::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border: 2px solid var(--subtle);
+  border-radius: 6px;
+}
+
+.detail-content,
+.tree {
+  scrollbar-color: var(--muted) var(--subtle);
+  scrollbar-width: thin;
 }
 
 .detail-content h3 {
@@ -1386,6 +1480,19 @@ p {
   font-size: 12px;
   color: var(--ink);
   white-space: normal;
+}
+
+/* Plain <pre> blocks (descriptions, JSON, raw text) wrap instead of forcing a
+   horizontal scrollbar; fenced code keeps its own horizontal scroll. */
+.detail-content pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.detail-content pre.md-code {
+  white-space: pre;
+  overflow-x: auto;
 }
 
 .detail-content .md-code {
@@ -1622,16 +1729,15 @@ p {
 /* Responsive */
 @media (max-width: 1180px) {
   .sidebar {
-    flex-basis: 260px;
+    flex-basis: 240px;
   }
+  /* Keep six compact cells: a second row costs ~60px of vertical space that
+     the tree/detail panes need at this width. */
   .status-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
-  .status-cell:nth-child(4) {
-    border-left: 0;
-  }
-  .status-cell:nth-child(n + 4) {
-    border-top: 1px solid var(--border);
+  .status-cell {
+    padding: 7px 9px;
   }
   .overview-grid {
     grid-template-columns: 1fr;
@@ -1640,7 +1746,18 @@ p {
     grid-column: span 1;
   }
   .layers-layout {
-    grid-template-columns: minmax(300px, 40%) minmax(0, 1fr);
+    grid-template-columns: minmax(220px, 28%) minmax(0, 1fr);
+  }
+  /* Narrow tree: keep the label readable, drop the size bar first. */
+  .tree-size {
+    display: none;
+  }
+  .tree-tokens {
+    width: 40px;
+    font-size: 8.5px;
+  }
+  .tree-row {
+    padding-right: 6px;
   }
 }
 
@@ -1666,7 +1783,8 @@ p {
   }
   .tree-pane,
   .detail-pane {
-    max-height: none;
+    height: 72vh;
+    min-height: 420px;
   }
   .status-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
