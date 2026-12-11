@@ -166,7 +166,8 @@ async def search_nodes(request: Request) -> Response:
         return _error("limit must be an integer")
     matches = []
     for node in tree.nodes.values():
-        haystack = f"{node['label']} {node['path']} {node['preview']} {node.get('role') or ''}".lower()
+        text = node.get("text") or node["preview"]
+        haystack = f"{node['label']} {node['path']} {node.get('role') or ''} {text}".lower()
         if q in haystack:
             matches.append(tree.skeleton(node["id"]))
             if len(matches) >= limit:

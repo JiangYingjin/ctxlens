@@ -1066,7 +1066,7 @@ function bindEvents() {
   $("copy-report").addEventListener("click", async () => {
     if (!state.selectedId) return;
     try {
-      const response = await fetch(apiUrl(`api/requests/${state.selectedId}/report.md`, { marker: state.marker }));
+      const response = await fetch(apiUrl(`api/requests/${state.selectedId}/report.md`, { marker: state.marker, cross: 1 }));
       const text = await response.text();
       if (!(await copyText(text))) throw new Error("Clipboard unavailable");
       $("toolbar-meta").textContent = "Report copied to clipboard";

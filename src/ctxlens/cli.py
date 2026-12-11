@@ -82,7 +82,8 @@ def cmd_find(args) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     matches = result["matches"]
-    print(f"marker {marker} · window {window}m · matches {len(matches)}")
+    suffix = "+" if result.get("truncated") or len(matches) >= 50 else ""
+    print(f"marker {marker} · window {window}m · matches {len(matches)}{suffix}")
     if not matches:
         print("没有找到包含该标记的请求。确认标记已进入下一次请求，且窗口覆盖该时间。")
         return 1
