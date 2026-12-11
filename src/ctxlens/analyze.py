@@ -20,6 +20,8 @@ _ROLE_LAYER = {
     "assistant": "assistant",
     "tool": "tool_results",
     "function": "tool_results",
+    "function_call_output": "tool_results",
+    "function_call": "assistant",
 }
 
 _LAYER_LABELS = {
@@ -74,7 +76,7 @@ def composition(tree: Tree) -> dict:
     buckets = {key: 0 for key in _LAYER_LABELS}
     for message in tree.message_nodes():
         role = str(message.get("role") or "").lower()
-        layer = _ROLE_LAYER.get(role, "other")
+        layer = "tool_results" if message["kind"] == "tool_result" else _ROLE_LAYER.get(role, "other")
         buckets[layer] += message["tokens"]
     tools = tree.section("tools")
     if tools:
@@ -245,8 +247,19 @@ def stream_summary(doc: dict) -> dict:
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("error") or event.get("type") == "error":
+        event_type = str(event.get("type") or "")
+        if event.get("error") or event_type in {"error", "response.failed"}:
             errors += 1
+        if event_type == "response.output_text.delta":
+            text_deltas += 1
+        elif "reasoning" in event_type and "delta" in event_type:
+            reasoning_deltas += 1
+        elif "function_call_arguments.delta" in event_type:
+            tool_call_deltas += 1
+        if event_type in {"response.completed", "response.incomplete"}:
+            response = event.get("response") or {}
+            finish_reason = str(response.get("stop_reason") or response.get("status") or finish_reason)
+            usage = response.get("usage") or usage
         choices = event.get("choices") or []
         if choices and isinstance(choices[0], dict):
             choice = choices[0]

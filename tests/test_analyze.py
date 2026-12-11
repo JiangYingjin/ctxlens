@@ -73,3 +73,20 @@ def test_report_markdown(body, doc):
     assert "## Composition" in text
     assert "## Top contributors" in text
     assert "## Findings" in text
+
+
+def test_stream_summary_responses_events():
+    doc = {
+        "raw_events": [
+            {"type": "response.output_text.delta", "delta": "hi"},
+            {"type": "response.reasoning_summary_text.delta", "delta": "think"},
+            {"type": "response.function_call_arguments.delta", "delta": "{}"},
+            {"type": "response.completed", "response": {"status": "completed", "usage": {"total_tokens": 7}}},
+        ]
+    }
+    summary = stream_summary(doc)
+    assert summary["text_deltas"] == 1
+    assert summary["reasoning_deltas"] == 1
+    assert summary["tool_call_deltas"] == 1
+    assert summary["finish_reason"] == "completed"
+    assert summary["usage"]["total_tokens"] == 7
