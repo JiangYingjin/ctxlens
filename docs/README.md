@@ -112,7 +112,9 @@ real request:
 - a project-memory document with 22 entries,
 - 34 tool definitions,
 - a 35-message tool-calling conversation with a real diff at the end,
-- one 503 response so the error path renders.
+- one 429 response so the error path renders. It is the last row, flagged in
+  the list, and the page states that the body is still what to read — a demo
+  that opens on a failure reads as "the tool is broken".
 
 Everything the API computes at request time is precomputed into
 `demo-data.js`. The frontend detects `window.CTXLENS_DEMO` and answers every

@@ -496,6 +496,19 @@ p {
   background: var(--red);
 }
 
+.request-flag {
+  flex: none;
+  font-family: var(--font-pixel);
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--red);
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: 3px;
+  padding: 0 3px;
+  line-height: 1.4;
+}
+
 .sidebar-footer {
   display: flex;
   align-items: center;
@@ -1808,6 +1821,26 @@ p {
   color: var(--secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Per-request notice: explains why a failed request is in the list, so the
+   error row reads as a sample rather than as the tool being down. */
+.request-notice {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
+  border-left: 3px solid var(--amber);
+  border-radius: 5px;
+  background: var(--amber-soft);
+  color: var(--secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.request-notice strong {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 /* Error */

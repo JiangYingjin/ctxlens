@@ -656,7 +656,8 @@ def _documents(now: datetime) -> list[dict[str, Any]]:
     }
 
     # A failed request, so the UI shows the error path rather than only happy
-    # output.
+    # output. It is the last row and the UI labels it as a sample: a demo that
+    # opens on a failure reads as "the tool is broken".
     failed_body = dict(body)
     failed_body["messages"] = body["messages"][:6]
     third = {
@@ -664,12 +665,14 @@ def _documents(now: datetime) -> list[dict[str, Any]]:
         "provider": "openai-chat-completions",
         "model": "deepseek-v4.1-pro",
         "stream_type": "chat",
-        "status_code": 503,
+        "status_code": 429,
         "request_id": "demo-20261212-101355-0003",
         "created_at": now - timedelta(minutes=65),
         "request_body": failed_body,
-        "raw_events": [{"error": {"code": "no_healthy_account", "message": "upstream pool exhausted"}}],
-        "error_message": "upstream returned 503: no healthy account in pool",
+        "raw_events": [
+            {"error": {"code": "rate_limit_exceeded", "message": "upstream rate limit exceeded, retry after 20s"}}
+        ],
+        "error_message": "upstream returned 429: rate limit exceeded (retry after 20s)",
         "upstream_url": "https://upstream.example.invalid/v1/chat/completions",
     }
     return [first, second, third]

@@ -41,7 +41,9 @@ open demo/index.html          # file:// works: no server, no database
 
 The demo opens on a 27K-token request: an injected instruction document
 (66 KB), a project-memory document, 34 tool definitions and a long tool-calling
-conversation, plus one failed request so the error path is visible too.
+conversation, plus one rate-limited request at the end of the list so the error
+path is visible too (flagged as an error, and the page explains why it is worth
+opening).
 
 ## Run it in Docker
 

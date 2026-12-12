@@ -338,6 +338,9 @@ function renderRequestList() {
       const hit = item.first_match
         ? `<div class="request-hit">${esc(item.first_match.path)} · ${esc(item.first_match.snippet).slice(0, 90)}</div>`
         : "";
+      // Mark failures in the list itself: a red dot alone is easy to miss and
+      // makes a sample error row look like the newest normal request.
+      const flag = item.status_code >= 400 ? `<span class="request-flag">error</span>` : "";
       return `
         <button type="button" class="request-card${selected}" data-request-id="${esc(item.id)}">
           ${modelTag}
@@ -345,6 +348,7 @@ function renderRequestList() {
             <span class="status-dot ${statusClass}"></span>
             <span class="request-time">${esc(fmtTime(item.created_at))}</span>
             <span class="request-count">${item.messages} msgs</span>
+            ${flag}
             <span class="request-tokens">~${fmtCompact(item.tokens)}</span>
           </div>
           ${hit}
@@ -438,6 +442,7 @@ function renderRequest() {
   const ok = summary.status_code > 0 && summary.status_code < 400;
   status.textContent = `HTTP ${summary.status_code || "—"} · ${ok ? "ok" : "error"}`;
   status.className = `live-state ${ok ? "good" : "bad"}`;
+  renderNotice(summary);
   $("layers-count").textContent = fmtInt(state.analysis?.totals.nodes || 0);
   $("messages-count").textContent = fmtInt(summary.messages || 0);
   $("stream-count").textContent = fmtInt(state.analysis?.stream?.events || 0);
@@ -446,6 +451,24 @@ function renderRequest() {
   renderTree();
   syncLayersHeight();
   $("toolbar-meta").textContent = "";
+}
+
+// A failed request is worth inspecting — that is the case where the context
+// most often explains why. Say so on the page: without a line of context a
+// red status on first load reads as "this tool is broken".
+function renderNotice(summary) {
+  const box = $("request-notice");
+  if (!box) return;
+  const failed = summary.status_code >= 400;
+  if (!failed) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  const reason = summary.error ? ` — ${esc(summary.error)}` : "";
+  const demo = DEMO ? " This is a synthetic sample kept so the error path can be inspected." : "";
+  box.innerHTML = `<strong>Failed request.</strong> The body below is what the model was sent, which is often where the cause is${reason}.${esc(demo)}`;
+  box.hidden = false;
 }
 
 // The meta line is rendered together with the subtitle; marker hits are the
