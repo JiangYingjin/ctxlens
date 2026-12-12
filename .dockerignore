@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.git/
+demo/
+docs/
+deploy/ctxlens.pm2.json
+*.egg-info/
