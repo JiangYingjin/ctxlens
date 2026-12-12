@@ -67,13 +67,9 @@ The container binds `0.0.0.0` because it is a container, not a host process:
 publish it to `127.0.0.1` if the request bodies are sensitive. It runs as a
 non-root user and reads only.
 
-| Overview | Layers |
-|---|---|
-| ![Overview](docs/assets/overview.png) | ![Layers](docs/assets/layers.png) |
+![Layers — one injected instruction file, one node](docs/assets/layers.png)
 
-| Messages | Stream |
-|---|---|
-| ![Messages](docs/assets/messages.png) | ![Stream](docs/assets/stream.png) |
+![Messages — every turn in order, with its token cost](docs/assets/messages.png)
 
 ## Two problems it solves
 
