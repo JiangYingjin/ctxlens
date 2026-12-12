@@ -256,7 +256,7 @@ function renderRequestList() {
             <span class="status-dot ${statusClass}"></span>
             <span class="request-time">${esc(fmtTime(item.created_at))}</span>
             <span class="request-count">${item.messages} msgs</span>
-            <span class="request-tokens">~${fmtInt(item.tokens)}</span>
+            <span class="request-tokens">~${fmtCompact(item.tokens)}</span>
           </div>
           ${hit}
         </button>`;
@@ -682,7 +682,12 @@ async function openNode(nodeId, { switchTab = true } = {}) {
 
 function detailChip(label, value, role = "") {
   const roleClass = label === "role" && role ? `role-${esc(role)}` : "";
-  return `<span class="meta-chip ${roleClass}">${esc(label)}: ${esc(value)}</span>`;
+  // Long attribute values (absolute paths, permission notes) are clipped so the
+  // chip row stays on one line; the full value is in the title tooltip.
+  const text = String(value ?? "");
+  const shown = text.length > 72 ? `${text.slice(0, 71)}…` : text;
+  const title = text.length > 72 ? ` title="${esc(text)}"` : "";
+  return `<span class="meta-chip ${roleClass}"${title}>${esc(label)}: ${esc(shown)}</span>`;
 }
 
 function metaChips(node) {

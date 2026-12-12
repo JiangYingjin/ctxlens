@@ -239,7 +239,7 @@ p {
 }
 
 .sidebar {
-  flex: 0 0 244px;
+  flex: 0 0 258px;
   position: sticky;
   top: 52px;
   height: calc(100vh - 52px);
@@ -394,7 +394,8 @@ p {
 
 .request-list {
   flex: 1;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -440,6 +441,9 @@ p {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 9.5px;
   color: var(--muted);
@@ -449,6 +453,7 @@ p {
 .request-time {
   color: var(--secondary);
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .request-count {
@@ -1006,9 +1011,15 @@ p {
 
 .top-label {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
 }
 
 .top-title {
+  display: block;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 10.5px;
   overflow: hidden;
@@ -1017,6 +1028,8 @@ p {
 }
 
 .top-path {
+  display: block;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 9px;
   color: var(--muted);
@@ -1341,19 +1354,15 @@ p {
   flex: none;
 }
 
-/* Single scrollable chip line: wrapping pushed the content down by up to
-   three rows on nodes with many attributes. */
+/* Chips wrap instead of scrolling: a hidden horizontal scrollbar meant the
+   right-hand attributes were cut off with no affordance. Values are clipped to
+   72 chars (full value in the tooltip), so this is one row for most nodes and
+   two rows for nodes with a long source path. */
 .detail-meta {
   display: flex;
   gap: 5px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-wrap: wrap;
   padding: 5px 10px 0;
-  scrollbar-width: none;
-}
-
-.detail-meta::-webkit-scrollbar {
-  height: 0;
 }
 
 .meta-chip {
