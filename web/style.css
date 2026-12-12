@@ -1351,6 +1351,63 @@ p {
   background: var(--amber-soft);
 }
 
+.detail-inline-child {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.detail-inline-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.detail-inline-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.detail-inline-head .button {
+  margin-left: auto;
+}
+
+.detail-inline-body {
+  min-width: 0;
+}
+
+.detail-inline-leaf {
+  margin-top: 10px;
+  padding: 8px 0 0;
+  border-top: 1px dotted var(--border);
+}
+
+.detail-inline-leaf-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.detail-inline-leaf-head .button {
+  margin-left: auto;
+}
+
+.detail-inline-leaf-body {
+  min-width: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
 .detail-children {
   margin-top: 14px;
   padding-top: 12px;

@@ -350,7 +350,7 @@ def anomalies(tree: Tree, doc: dict, *, marker: str = "", cross: dict | None = N
                     path=node["path"],
                     node_id=node["id"],
                 )
-        if node["kind"] == "persisted_ref":
+        if node["kind"] == "persisted_ref" or node["meta"].get("child_kind") == "persisted_ref":
             meta = node["meta"]
             add(
                 "info",

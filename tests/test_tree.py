@@ -7,7 +7,6 @@ def test_tree_semantic_kinds(body):
     tree = build_tree(body, model="test-model", marker="CTXLENS-TESTMARKER01")
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert {"request", "section", "message", "tool_result", "tool_call", "tool_def"} <= kinds
-    assert {"reminder_group", "persisted_ref", "embedded_json", "markdown_doc"} <= kinds
     assert "binary" in kinds
     assert "markdown_section" in kinds
     assert "scalar" not in kinds
@@ -28,14 +27,15 @@ def test_tree_tokens_ignore_inline_images(body):
 
 def test_tree_paths_and_content(body):
     tree = build_tree(body, model="test-model")
+    # A message with one reminder absorbs the wrapper: the path resolves to the
+    # message itself and the reminder text is right there.
     message = tree.find_path("$.messages[1].content")
     assert message is not None
-    assert message["kind"] == "reminder_group"
-    full = tree.content(message["id"])
-    assert "host: server" in full
+    assert message["kind"] == "message"
+    assert "host: server" in tree.content(message["id"])
     markdown = tree.find_path("$.messages[5].content")
     assert markdown is not None
-    assert markdown["kind"] == "markdown_doc"
+    assert markdown["kind"] == "message"
     assert "Section A" in tree.content(markdown["id"])
     assert "Section B" in tree.content(markdown["id"])
 
@@ -43,11 +43,9 @@ def test_tree_paths_and_content(body):
 def test_tree_tool_arguments_are_json(body):
     tree = build_tree(body, model="test-model")
     call = next(node for node in tree.nodes.values() if node["kind"] == "tool_call")
-    children = [tree.nodes[child] for child in call["children"]]
-    json_child = next(node for node in children if node["kind"] == "embedded_json")
-    # Short scalar arguments become chips, not one node per key.
-    assert json_child["meta"]["attrs"]["command"] == "ls -la"
-    assert "ls -la" in tree.content(json_child["id"])
+    # Short scalar arguments become chips on the call, not one node per key.
+    assert call["meta"]["attrs"]["command"] == "ls -la"
+    assert "ls -la" in tree.content(call["id"])
     assert tree.find_path("$.messages[2].tool_calls[0].arguments") is not None
 
 
@@ -85,10 +83,10 @@ def test_tree_single_reminder_folds():
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert "reminder_group" not in kinds
     message = tree.find_path("$.messages[0]")
-    assert message["children_count"] == 1
-    reminder = tree.nodes[message["id"]]["children"][0]
-    assert tree.nodes[reminder]["meta"]["wrapper"] == "system-reminder"
-    assert "host: server" in tree.content(reminder)
+    # One child: the message absorbs it, so there is nothing to click twice.
+    assert message["children_count"] == 0
+    assert message["meta"]["child_wrapper"] == "system-reminder"
+    assert "host: server" in tree.content(message["id"])
 
 
 def test_tree_single_content_block_folds():
@@ -100,8 +98,8 @@ def test_tree_single_content_block_folds():
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert "content_blocks" not in kinds
     doc = tree.find_path("$.messages[0].content")
-    assert doc["kind"] == "markdown_doc"
-    assert doc["meta"]["wrapper"] == "content_blocks"
+    assert doc["kind"] == "message"
+    assert "## A" in tree.content(doc["id"])
 
 
 def test_tree_markdown_heading_without_body_is_not_a_node():
@@ -164,7 +162,10 @@ def test_tree_deeply_nested_content_respects_max_depth():
     body = {"messages": [{"role": "user", "content": json.dumps(nested)}]}
     tree = build_tree(body, model="test-model")
     assert max(node["depth"] for node in tree.nodes.values()) <= MAX_DEPTH
-    assert any(node["kind"] == "json" for node in tree.nodes.values())
+    # Deep JSON folds into one node instead of a chain of object levels.
+    folded = [node for node in tree.nodes.values() if node["meta"].get("child_kind") == "json"]
+    assert folded
+    assert '"level' in tree.content(folded[0]["id"])
 
 
 def test_tree_deterministic(body):
@@ -203,9 +204,9 @@ def test_tree_injected_files_are_one_block_each():
     # The injected files must NOT be shredded into one section per heading.
     assert not any(node["kind"] == "markdown_section" for node in tree.nodes.values())
     doc = tree.find_path("$.messages[0].content")
-    assert doc["kind"] == "injected_doc"
-    # preamble ("Codebase and user instructions...") + 2 injected files
-    assert doc["children_count"] == 3
+    # The message absorbs the injected_doc wrapper; its children are the blocks.
+    assert doc["kind"] == "message"
+    assert doc["children_count"] == 3  # preamble + 2 injected files
     full = tree.content(doc["id"])
     assert "Rules index" in full and "memory note" in full
 
@@ -215,10 +216,11 @@ def test_tree_injected_single_block_folds_into_the_block():
     tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert "injected_doc" not in kinds
-    block = tree.find_path("$.messages[0].content")
-    assert block["kind"] == "injected_block"
-    assert block["meta"]["wrapper"] == "injected_doc"
-    assert block["label"] == "MEMORY.md"
+    # The single block replaces the wrapper and lands on the message itself.
+    message = tree.find_path("$.messages[0]")
+    assert message["kind"] == "message"
+    assert message["meta"]["child_kind"] == "injected_block"
+    assert "MEMORY.md" in message["label"] or "MEMORY.md" in str(message["meta"]["attrs"])
 
 
 def test_tree_injected_header_without_body_is_skipped():
@@ -229,5 +231,7 @@ def test_tree_injected_header_without_body_is_skipped():
     )
     tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
     blocks = [node for node in tree.nodes.values() if node["kind"] == "injected_block"]
-    assert [node["label"] for node in blocks] == ["MEMORY.md"]
-    assert "real body" in tree.content(blocks[0]["id"])
+    # The header line is kept even when nothing follows it: no text is dropped.
+    assert [node["label"] for node in blocks] == ["AGENTS.md", "MEMORY.md"]
+    assert "Contents of /root/.agents/AGENTS.md" in tree.content(blocks[0]["id"])
+    assert "real body" in tree.content(blocks[1]["id"])

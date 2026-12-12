@@ -58,6 +58,12 @@ _INJECTED = re.compile(
 _MESSAGE_KEYS = ("content", "reasoning_content", "reasoning", "tool_calls", "function_call")
 _FLAT_KEYS = {"content", "output", "reasoning_content", "reasoning"}
 _EMPTY = (None, "", [], {})
+# Kinds that mean something on their own: when such a node has exactly one
+# child, it keeps its identity and absorbs the child instead of disappearing.
+_SEMANTIC_KINDS = {"message", "tool_result", "tool_call", "tool_def", "injected_block"}
+# Real objects that must keep their own node even as an only child: a tool call,
+# a tool definition, a nested message, or an image (it has no text to absorb).
+_ABSORB_EXEMPT = {"tool_call", "tool_def", "tool_result", "message", "section", "request", "binary"}
 
 
 def _clip(text: str, limit: int = 180) -> str:
@@ -242,8 +248,121 @@ class TreeBuilder:
         self._set_attrs(root, model=self.model)
         self.root = root
         self._build_request(root, self.body)
+        self._absorb_single_child_wrappers()
         self._finalize(root)
         return Tree(self)
+
+    # ------------------------------------------------------------- collapsing
+    def _absorb_single_child_wrappers(self) -> None:
+        """Remove one-child packaging layers so nothing needs two clicks.
+
+        Only *packaging* collapses; real objects keep their own node:
+
+        * ``message``/``tool_result``/``tool_call``/``tool_def`` with a single
+          packaging child (``text``, ``markdown_doc``, ``embedded_json``,
+          ``reminder_group``, ``content_blocks``, ``object``, ``array``,
+          ``text_group``) **absorb** it: the message keeps its identity and takes
+          over the child's text and grandchildren. The absorbed kind is recorded
+          in ``meta.child_kind`` so nothing is lost.
+        * a packaging node with a single child is **replaced** by that child; the
+          chain survives in ``meta.wrapper`` and its label in
+          ``meta.wrapper_label``.
+        * a single ``tool_call``/``tool_def``/``tool_result``/``injected_block``
+          child is a real object, not packaging: the layer stays.
+        """
+        for _ in range(MAX_DEPTH + 2):
+            changed = False
+            for node in list(self.nodes.values()):
+                if node["id"] not in self.nodes:
+                    continue  # collapsed earlier in this pass
+                if node["text"] is not None or len(node["children"]) != 1:
+                    continue
+                if node["kind"] in {"section", "request"}:
+                    continue
+                child = self.nodes.get(node["children"][0])
+                if child is None or child["kind"] in {"section", "request"}:
+                    continue
+                if node["kind"] in _SEMANTIC_KINDS:
+                    if child["kind"] in _ABSORB_EXEMPT:
+                        continue
+                    self._absorb_child(node, child)
+                else:
+                    self._replace_with_child(node, child)
+                changed = True
+            if not changed:
+                break
+
+    def _absorb_child(self, node: dict, child: dict) -> None:
+        """Fold ``child`` into ``node`` (node keeps id/path/kind/label)."""
+        merged = dict(node["meta"])
+        attrs = dict(merged.get("attrs") or {})
+        attrs.update(child["meta"].get("attrs") or {})
+        merged["attrs"] = attrs
+        if child["meta"].get("wrapper"):
+            merged["child_wrapper"] = child["meta"]["wrapper"]
+        if child["kind"] != "text":
+            merged["child_kind"] = child["kind"]
+        # Keep the absorbed node's own meta (persisted size/saved_to, markdown
+        # level/title, ...) so analysis and the UI can still report it.
+        for key, value in child["meta"].items():
+            if key in {"attrs", "wrapper", "index"} or key in merged:
+                continue
+            merged[key] = value
+        node["meta"] = merged
+        node["text"] = child["text"]
+        node["own_chars"] = child.get("own_chars", 0)
+        node["own_tokens"] = child.get("own_tokens", 0)
+        node["preview"] = child["preview"] or node["preview"]
+        node["flags"] = list(dict.fromkeys(node["flags"] + child["flags"]))
+        # The absorbed node keeps its label/kind in meta, so search and analysis
+        # can still tell "this message carried an injected AGENTS.md".
+        if child["kind"] == "injected_block":
+            merged.setdefault("child_label", child["label"])
+        node["children"] = list(child["children"])
+        for grandchild_id in node["children"]:
+            grandchild = self.nodes[grandchild_id]
+            grandchild["parent"] = node["id"]
+            self._shift_depth(grandchild, node["depth"] + 1)
+        for path, node_id in list(self.by_path.items()):
+            if node_id == child["id"]:
+                self.by_path[path] = node["id"]
+        self.nodes.pop(child["id"], None)
+
+    def _replace_with_child(self, node: dict, child: dict) -> None:
+        """Put ``child`` where ``node`` was, remembering the packaging chain."""
+        parent = self.nodes.get(node["parent"] or "")
+        merged = dict(child["meta"])
+        attrs = dict(node["meta"].get("attrs") or {})
+        attrs.update(merged.get("attrs") or {})
+        merged["attrs"] = attrs
+        chain = node["meta"].get("wrapper") or node["kind"]
+        if child["meta"].get("wrapper"):
+            chain = f"{chain}→{child['meta']['wrapper']}"
+        merged["wrapper"] = chain
+        merged["wrapper_label"] = node["label"]
+        for key, value in node["meta"].items():
+            if key in {"attrs", "wrapper"} or key in merged:
+                continue
+            merged[key] = value
+        child["meta"] = merged
+        child["path"] = node["path"]
+        child["key"] = node["key"]
+        child["parent"] = node["parent"]
+        self._shift_depth(child, node["depth"])
+        if parent is not None and node["id"] in parent["children"]:
+            siblings = parent["children"]
+            siblings[siblings.index(node["id"])] = child["id"]
+        elif parent is None:
+            self.root = child
+        for path, node_id in list(self.by_path.items()):
+            if node_id == node["id"]:
+                self.by_path[path] = child["id"]
+        self.nodes.pop(node["id"], None)
+
+    def _shift_depth(self, node: dict, depth: int) -> None:
+        node["depth"] = depth
+        for child_id in node["children"]:
+            self._shift_depth(self.nodes[child_id], depth + 1)
 
     def _build_request(self, root: dict, body: dict) -> None:
         for key, value in body.items():
@@ -766,21 +885,17 @@ class TreeBuilder:
         """One node per ``Contents of <path> (...)`` block.
 
         Everything before the first header stays as a preamble. Each block keeps
-        its full body as the node's own text: a reader wants "the AGENTS.md that
-        was injected", not the 143 headings it happens to contain.
+        its full body - **including the ``Contents of ...`` header line itself**,
+        because dropping it made the injected file look like it started mid-way.
         """
         matches = list(_INJECTED.finditer(text))
         preamble = text[: matches[0].start()]
         blocks = []
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-            body = text[match.end():end]
-            if body.startswith("\n"):
-                body = body[1:]
-            body = body.rstrip()
-            if not body.strip():
-                # A header with nothing under it (truncated injection) is noise.
-                continue
+            body = text[match.start():end]
+            if body.endswith("\n"):
+                body = body[:-1]
             source = match.group(1).strip()
             note = (match.group(2) or "").strip()
             blocks.append((index, source, note, body))

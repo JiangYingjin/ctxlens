@@ -675,16 +675,14 @@ function detailChip(label, value, role = "") {
   return `<span class="meta-chip ${roleClass}">${esc(label)}: ${esc(value)}</span>`;
 }
 
-async function renderDetail(nodeId) {
-  const node = state.nodes.get(nodeId) || (await ensureNode(nodeId));
-  if (!node) return;
-  $("detail-empty").hidden = true;
-  $("detail").hidden = false;
-  $("detail-breadcrumb").innerHTML = `<b>${esc(node.label)}</b> · ${esc(node.path)}`;
+function metaChips(node) {
   const attrs = node.meta?.attrs || {};
+  const meta = node.meta || {};
   const chips = [
     ["kind", node.kind],
-    ...(node.meta?.wrapper ? [["wrapper", node.meta.wrapper]] : []),
+    ...(meta.child_kind ? [["carried", meta.child_kind]] : []),
+    ...(meta.wrapper ? [["wrapper", meta.wrapper]] : []),
+    ...(meta.child_wrapper ? [["wrapper", meta.child_wrapper]] : []),
     ...(node.role ? [["role", node.role]] : []),
     ...Object.entries(attrs)
       .filter(([label]) => !(label === "role" && node.role))
@@ -693,9 +691,16 @@ async function renderDetail(nodeId) {
     ["tokens", `~${fmtInt(node.tokens)}`],
     ...(node.flags || []).map((flag) => ["flag", flag]),
   ];
-  $("detail-meta").innerHTML = chips
-    .map(([label, value]) => detailChip(label, value, node.role))
-    .join("");
+  return chips.map(([label, value]) => detailChip(label, value, node.role)).join("");
+}
+
+async function renderDetail(nodeId) {
+  const node = state.nodes.get(nodeId) || (await ensureNode(nodeId));
+  if (!node) return;
+  $("detail-empty").hidden = true;
+  $("detail").hidden = false;
+  $("detail-breadcrumb").innerHTML = `<b>${esc(node.label)}</b> · ${esc(node.path)}`;
+  $("detail-meta").innerHTML = metaChips(node);
   $("detail-size").textContent = `${fmtInt(node.chars)} chars · ~${fmtInt(node.tokens)} tokens`;
   const payload = await api(`api/requests/${state.selectedId}/node/${nodeId}`);
   indexNode(payload.node);
@@ -720,8 +725,78 @@ async function renderDetail(nodeId) {
         console.warn("children load failed", error);
       }
     }
+    const children = state.children.get(nodeId) || [];
+    // A node with exactly one child is a wrapper in all but name: render the
+    // child inline so reading it never needs a second click.
+    if ((detail.children_count || 0) === 1 && children.length === 1) {
+      await renderInlineChild(container, children[0], detail);
+      return;
+    }
     container.appendChild(renderChildrenBlock(nodeId, detail.children_count));
   }
+}
+
+async function renderInlineChild(container, childSkeleton, parentDetail) {
+  const payload = await api(`api/requests/${state.selectedId}/node/${childSkeleton.id}`);
+  indexNode(payload.node);
+  const child = payload.node;
+  const block = document.createElement("div");
+  block.className = "detail-inline-child";
+  block.innerHTML = `<div class="detail-inline-head">
+      <span class="tree-kind ${esc(child.kind)}">${esc(KIND_LETTER[child.kind] || "·")}</span>
+      <span class="detail-inline-label" title="${esc(child.path)}">${esc(child.label)}</span>
+      <span class="muted small">${fmtInt(child.chars)} ch · ~${fmtInt(child.tokens)} tok</span>
+      <button type="button" class="button compact" data-node="${esc(child.id)}">Open node</button>
+    </div>`;
+  const body = document.createElement("div");
+  body.className = "detail-inline-body";
+  if (child.text) {
+    renderDetailText(body, child, child.text);
+  } else if (!(child.children_count || 0)) {
+    body.innerHTML = `<div class="muted small">No content on this node.</div>`;
+  }
+  if ((child.children_count || 0) > 0) {
+    try {
+      const payload = await api(`api/requests/${state.selectedId}/nodes`, { parent: child.id });
+      indexChildren(child.id, payload.children || []);
+    } catch (error) {
+      console.warn("inline children load failed", error);
+    }
+    const grandchildren = state.children.get(child.id) || [];
+    const leaves = grandchildren.filter((item) => !(item.children_count || 0) && item.chars <= 20000);
+    if (leaves.length && leaves.length === grandchildren.length) {
+      // Small leaf children: show their text right here, no third click.
+      for (const leaf of leaves) {
+        const leafPayload = await api(`api/requests/${state.selectedId}/node/${leaf.id}`);
+        indexNode(leafPayload.node);
+        const leafNode = leafPayload.node;
+        const section = document.createElement("div");
+        section.className = "detail-inline-leaf";
+        section.innerHTML = `<div class="detail-inline-leaf-head">
+            <span class="detail-inline-label" title="${esc(leafNode.path)}">${esc(leafNode.label)}</span>
+            <span class="muted small">${fmtInt(leafNode.chars)} ch · ~${fmtInt(leafNode.tokens)} tok</span>
+            <button type="button" class="button compact" data-node="${esc(leafNode.id)}">Open</button>
+          </div>`;
+        const leafBody = document.createElement("div");
+        leafBody.className = "detail-inline-leaf-body";
+        if (leafNode.text) renderDetailText(leafBody, leafNode, leafNode.text);
+        section.appendChild(leafBody);
+        body.appendChild(section);
+      }
+    } else {
+      body.appendChild(renderChildrenBlock(child.id, child.children_count));
+    }
+  }
+  block.appendChild(body);
+  if (parentDetail && parentDetail.text_truncated) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button compact raw-toggle";
+    button.textContent = `Load full parent text (${fmtInt(parentDetail.text_length)} chars)`;
+    button.addEventListener("click", () => loadFullContent(parentDetail.id, container));
+    block.appendChild(button);
+  }
+  container.appendChild(block);
 }
 
 function renderChildrenBlock(nodeId, total) {
