@@ -27,7 +27,7 @@ messages/input/system/tools
 
 ## Try it without a server
 
-**Live demo: <https://stat.jyj.cx/ctxlens/>** — no sign-up, no backend.
+**Live demo: <https://ctxlens.jyj.cx/>** — no sign-up, no backend.
 
 Or generate the same bundle locally. The repository ships a static demo with a
 **synthetic** corpus — the structure mirrors a real captured request, every
@@ -42,6 +42,30 @@ open demo/index.html          # file:// works: no server, no database
 The demo opens on a 27K-token request: an injected instruction document
 (66 KB), a project-memory document, 34 tool definitions and a long tool-calling
 conversation, plus one failed request so the error path is visible too.
+
+## Run it in Docker
+
+`docker run` with no arguments serves the demo — useful for a quick look, and
+for environments that restrict `file://`:
+
+```bash
+docker build -t ctxlens .
+docker run --rm -p 8080:8080 ctxlens
+# http://127.0.0.1:8080/
+```
+
+To point it at a real collection instead, pass `serve` and a Mongo URL:
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e CTXLENS_MONGO_URL=mongodb://host.docker.internal:27017 \
+  --add-host host.docker.internal:host-gateway \
+  ctxlens serve --host 0.0.0.0 --port 8080
+```
+
+The container binds `0.0.0.0` because it is a container, not a host process:
+publish it to `127.0.0.1` if the request bodies are sensitive. It runs as a
+non-root user and reads only.
 
 | Overview | Layers |
 |---|---|

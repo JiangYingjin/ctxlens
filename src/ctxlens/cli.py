@@ -206,7 +206,19 @@ def cmd_demo(args) -> int:
 
     result = write_static(Path(args.out))
     print(f"{result['out_dir']}  ({result['requests']} requests, {result['bytes'] / 1024:.0f} KB)")
-    print(f"open {Path(result['out_dir']) / 'index.html'}")
+    if not args.serve:
+        print(f"open {Path(result['out_dir']) / 'index.html'}")
+        return 0
+    # Serving over HTTP matters for two reasons: some browsers restrict
+    # file:// more than others, and a container has no file manager to open.
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.staticfiles import StaticFiles
+
+    app = Starlette()
+    app.mount("/", StaticFiles(directory=str(Path(result["out_dir"])), html=True))
+    print(f"serving {result['out_dir']} on http://{args.host}:{args.port}/")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 
@@ -273,6 +285,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="write a self-contained static demo (synthetic corpus)")
     demo.add_argument("--out", default="demo", help="output directory (default: ./demo)")
+    demo.add_argument("--serve", action="store_true", help="serve the bundle over HTTP instead of exiting")
+    demo.add_argument("--host", default="127.0.0.1")
+    demo.add_argument("--port", type=int, default=8080)
     demo.set_defaults(func=cmd_demo)
 
     serve = sub.add_parser("serve", help="run the web UI")
