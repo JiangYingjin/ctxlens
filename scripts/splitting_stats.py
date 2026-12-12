@@ -38,11 +38,13 @@ try:  # tree v1 had no depth cap; keep the probe usable against old checkouts
 except ImportError:  # pragma: no cover
     MAX_DEPTH = 0
 
+# Default samples: the 2026-12-12 batch (the 12-11 batch has passed the 2h TTL).
+# `--list` prints candidates when these expire too.
 DEFAULT_IDS = [
-    "6b1bee57b63dc5d29023fb4b",
-    "6b1bf10fb63dc5d29023fbfb",
-    "6b1bf16db63dc5d29023fc23",
-    "6b1bf175b63dc5d29023fc27",
+    "6b1c9c0cad1bc35660c6d634",  # 347 msgs, 2.2MB body
+    "6b1c9be6ad1bc35660c6d628",  # 341 msgs
+    "6b1c91cead1bc35660c6d614",  # 209 msgs, 487KB body
+    "6b1c90d1ad1bc35660c6d548",  # 95 msgs
 ]
 
 SEMANTIC_KINDS = {"request", "section", "message", "tool_result"}
@@ -100,6 +102,8 @@ def measure(doc: dict) -> dict:
         "single_all": len(single_all),
         "single_all_share": round(len(single_all) / max(1, len(nodes)), 4),
         "title_only": sum(1 for node in nodes if _title_only(node)),
+        "injected_blocks": sum(1 for node in nodes if node["kind"] == "injected_block"),
+        "markdown_sections": sum(1 for node in nodes if node["kind"] == "markdown_section"),
         "empty": sum(1 for node in nodes if node["chars"] == 0),
         "max_depth": max((node["depth"] for node in nodes), default=0),
         "deep": sum(1 for node in nodes if node["depth"] >= 8),
@@ -126,7 +130,8 @@ def _print(result: dict, limit: int = 0) -> None:
         f"legacy {result['single_all']} ({result['single_all_share']:.1%})"
     )
     print(
-        f"  title-only sections: {result['title_only']}  depth>=8: {result['deep']}"
+        f"  title-only sections: {result['title_only']}  depth>=8: {result['deep']}  "
+        f"markdown sections: {result['markdown_sections']}  injected blocks: {result['injected_blocks']}"
     )
     print(f"  chars={result['chars']:,}  tokens~{result['tokens']:,}")
     print(f"  tiny leaf kinds: {result['tiny_kinds']}")

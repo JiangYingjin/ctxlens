@@ -46,6 +46,15 @@ _HEADING = re.compile(r"(?m)^(#{1,6})\s+(.+?)\s*$")
 _XML = re.compile(r"^<([A-Za-z][\w:.-]*)(?:\s[^>]*)?>(.*)</\1>$", re.S)
 _TRUNCATED = re.compile(r"(\[truncated\]|\(truncated\)|…\s*\(truncated\)|\.\.\.\s*\(truncated\))", re.I)
 
+# Harnesses inject whole files with a header line:
+#   Contents of /root/.agents/AGENTS.md (project instructions, ...):
+#   Contents of .../memory/MEMORY.md (user's auto-memory, ...):
+# Such a header starts one big block; splitting it further by markdown headings
+# is what made an 117KB message look like 143 unrelated sections.
+_INJECTED = re.compile(
+    r"(?m)^[ \t]*(?:[-*>][ \t]+)?Contents of[ \t]+(\S[^\n]*?)(?:[ \t]+\(([^()\n]*)\))?:[ \t]*$"
+)
+
 _MESSAGE_KEYS = ("content", "reasoning_content", "reasoning", "tool_calls", "function_call")
 _FLAT_KEYS = {"content", "output", "reasoning_content", "reasoning"}
 _EMPTY = (None, "", [], {})
@@ -96,6 +105,10 @@ def _plan_text(text: str, *, allow_markdown: bool = True, wrappers: bool = True)
         return "reminder"
     if wrappers and "<persisted-output>" in text:
         return "persisted"
+    # Injected whole files are one block each; splitting them by heading turns
+    # one document into dozens of unrelated-looking sections.
+    if allow_markdown and len(_INJECTED.findall(text)) >= 1:
+        return "injected"
     # Long markdown documents win over fence splitting: AGENTS.md and similar
     # files are far easier to navigate by heading than by the few code fences
     # they contain.
@@ -621,6 +634,8 @@ class TreeBuilder:
             return self._build_persisted(parent, key, text, path, label=label)
         if self._too_deep(parent):
             return self._leaf(parent, path, key, text, label=label or key, kind=kind, meta={"folded": "depth"})
+        if plan == "injected":
+            return self._build_injected(parent, key, text, path, label=label)
         if plan == "markdown":
             return self._build_markdown(parent, key, text, path, list(_HEADING.finditer(text)), label=label)
         if plan == "fence":
@@ -745,6 +760,56 @@ class TreeBuilder:
         tail = text[cursor:]
         if tail.strip():
             self._leaf(group, f"{path}#text[tail]", "text", tail, label="text")
+        return group
+
+    def _build_injected(self, parent: dict, key: str, text: str, path: str, *, label: str | None) -> dict:
+        """One node per ``Contents of <path> (...)`` block.
+
+        Everything before the first header stays as a preamble. Each block keeps
+        its full body as the node's own text: a reader wants "the AGENTS.md that
+        was injected", not the 143 headings it happens to contain.
+        """
+        matches = list(_INJECTED.finditer(text))
+        preamble = text[: matches[0].start()]
+        blocks = []
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            body = text[match.end():end]
+            if body.startswith("\n"):
+                body = body[1:]
+            body = body.rstrip()
+            if not body.strip():
+                # A header with nothing under it (truncated injection) is noise.
+                continue
+            source = match.group(1).strip()
+            note = (match.group(2) or "").strip()
+            blocks.append((index, source, note, body))
+        if not blocks:
+            return self._leaf(parent, path, key, text, label=label or key)
+        if self._too_deep(parent):
+            return self._build_flat(parent, key, text, path)
+
+        def block_node(host: dict, index: int, source: str, note: str, body: str) -> dict:
+            name = source.rsplit("/", 1)[-1] or source
+            node = self._leaf(
+                host, f"{path}#block[{index}]", name, body,
+                label=name, kind="injected_block",
+            )
+            self._set_attrs(node, path=source, note=note)
+            return node
+
+        if len(blocks) == 1 and not preamble.strip():
+            index, source, note, body = blocks[0]
+            node = block_node(parent, index, source, note, body)
+            self._add_wrapper(node, "injected_doc")
+            self.by_path.setdefault(path, node["id"])
+            return node
+        group = self._new(parent, path, key, "injected_doc", label="injected context")
+        self._set_attrs(group, blocks=len(blocks))
+        if preamble.strip():
+            self._leaf(group, f"{path}#preamble", "preamble", preamble.strip(), label="preamble")
+        for index, source, note, body in blocks:
+            block_node(group, index, source, note, body)
         return group
 
     def _build_markdown(self, parent: dict, key: str, text: str, path: str,
@@ -890,7 +955,7 @@ class Tree:
             return []
         return [self._skeleton(self.nodes[c]) for c in node["children"]]
 
-    def detail(self, node_id: str, *, text_limit: int = 64_000) -> dict | None:
+    def detail(self, node_id: str, *, text_limit: int = 200_000) -> dict | None:
         node = self.nodes.get(node_id)
         if not node:
             return None

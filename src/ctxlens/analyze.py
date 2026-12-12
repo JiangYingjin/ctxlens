@@ -41,6 +41,7 @@ _TOP_KINDS = {
     "persisted_ref",
     "embedded_xml",
     "json",
+    "injected_block",
 }
 
 # Messages whose own text is the content (v2 folds plain text onto the message).

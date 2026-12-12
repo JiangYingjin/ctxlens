@@ -180,3 +180,54 @@ def test_long_text_hashes(body):
     hashes = tree.long_text_hashes(min_chars=200)
     assert hashes
     assert all(len(digest) == 24 for digest in hashes)
+
+
+def _injected_text():
+    agents = "# Rules index\n\n" + "rule line\n\n" * 60
+    memory = "- [entry](entry.md) — " + "memory note\n" * 60
+    return (
+        "Codebase and user instructions are shown below.\n\n"
+        "Contents of /root/.agents/AGENTS.md (project instructions, checked into the codebase):\n\n"
+        + agents
+        + "\nContents of /root/.zcode/cli/memories/m/MEMORY.md (user's auto-memory, persists across conversations):\n\n"
+        + memory
+    )
+
+
+def test_tree_injected_files_are_one_block_each():
+    tree = build_tree({"messages": [{"role": "user", "content": _injected_text()}]}, model="test-model")
+    blocks = [node for node in tree.nodes.values() if node["kind"] == "injected_block"]
+    assert [node["label"] for node in blocks] == ["AGENTS.md", "MEMORY.md"]
+    assert blocks[0]["meta"]["attrs"]["path"] == "/root/.agents/AGENTS.md"
+    assert blocks[1]["meta"]["attrs"]["note"].startswith("user's auto-memory")
+    # The injected files must NOT be shredded into one section per heading.
+    assert not any(node["kind"] == "markdown_section" for node in tree.nodes.values())
+    doc = tree.find_path("$.messages[0].content")
+    assert doc["kind"] == "injected_doc"
+    # preamble ("Codebase and user instructions...") + 2 injected files
+    assert doc["children_count"] == 3
+    full = tree.content(doc["id"])
+    assert "Rules index" in full and "memory note" in full
+
+
+def test_tree_injected_single_block_folds_into_the_block():
+    text = "Contents of /root/.zcode/memory/MEMORY.md (user's auto-memory):\n\n" + "- [entry](entry.md) — note\n" * 40
+    tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
+    kinds = {node["kind"] for node in tree.nodes.values()}
+    assert "injected_doc" not in kinds
+    block = tree.find_path("$.messages[0].content")
+    assert block["kind"] == "injected_block"
+    assert block["meta"]["wrapper"] == "injected_doc"
+    assert block["label"] == "MEMORY.md"
+
+
+def test_tree_injected_header_without_body_is_skipped():
+    text = (
+        "Contents of /root/.agents/AGENTS.md (project instructions):\n\n"
+        "Contents of /root/.agents/MEMORY.md (notes):\n\n"
+        + "real body\n" * 20
+    )
+    tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
+    blocks = [node for node in tree.nodes.values() if node["kind"] == "injected_block"]
+    assert [node["label"] for node in blocks] == ["MEMORY.md"]
+    assert "real body" in tree.content(blocks[0]["id"])

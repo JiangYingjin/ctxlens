@@ -53,6 +53,8 @@ const KIND_LETTER = {
   code: "C",
   markdown_doc: "#",
   markdown_section: "#",
+  injected_doc: "F",
+  injected_block: "F",
   reminder: "!",
   reminder_group: "!",
   persisted_ref: "P",

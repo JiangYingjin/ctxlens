@@ -1200,6 +1200,13 @@ p {
   border-color: transparent;
 }
 
+.tree-kind.injected_doc,
+.tree-kind.injected_block {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+
 .tree-kind.code,
 .tree-kind.embedded_json {
   background: var(--teal-soft);
