@@ -232,22 +232,28 @@ function renderRequestList() {
     list.innerHTML = `<p class="empty-state">No requests in the window.</p>`;
     return;
   }
+  // One line per request. The model name is printed only when it changes: the
+  // list is usually dominated by one model, and repeating it on every card cost
+  // a line per row without adding information.
+  let lastModel = "";
   list.innerHTML = state.requests
     .map((item) => {
       const selected = item.id === state.selectedId ? " selected" : "";
       const statusClass = item.status_code >= 400 ? "bad" : item.error ? "warn" : "good";
+      const model = shortModel(item.model) || "unknown model";
+      const modelTag = model !== lastModel ? `<div class="request-model">${esc(model)}</div>` : "";
+      lastModel = model;
       const hit = item.first_match
         ? `<div class="request-hit">${esc(item.first_match.path)} · ${esc(item.first_match.snippet).slice(0, 90)}</div>`
         : "";
       return `
         <button type="button" class="request-card${selected}" data-request-id="${esc(item.id)}">
-          <div class="request-card-top">
-            <span class="request-model" title="${esc(item.model)}">${esc(shortModel(item.model) || "unknown model")}</span>
+          ${modelTag}
+          <div class="request-line">
+            <span class="status-dot ${statusClass}"></span>
             <span class="request-time">${esc(fmtTime(item.created_at))}</span>
-          </div>
-          <div class="request-card-meta">
-            <span><span class="status-dot ${statusClass}"></span> ${esc(shortProvider(item.provider))}</span>
-            <span>${item.messages} msgs · ~${fmtInt(item.tokens)} tok</span>
+            <span class="request-count">${item.messages} msgs</span>
+            <span class="request-tokens">~${fmtInt(item.tokens)}</span>
           </div>
           ${hit}
         </button>`;
@@ -325,7 +331,17 @@ function renderRequest() {
   const { summary } = state.data;
   $("request-title").textContent = summary.model || "unknown model";
   $("request-provider").textContent = summary.provider || "unknown provider";
-  $("request-subtitle").textContent = `${fmtTime(summary.created_at)} · ${summary.request_id || summary.id} · ${summary.id}`;
+  // One meta line: time + gateway request id + the four numbers that are not
+  // already shown on a tab. The document id stays available via Copy link
+  // (it is in the URL), so it is not repeated here.
+  const totals = state.analysis?.totals || {};
+  const stats = [
+    `~${fmtInt(totals.tokens || 0)} tok`,
+    `${fmtInt(totals.chars || 0)} ch`,
+    `${fmtInt(summary.tools || 0)} tools`,
+    `depth ${fmtInt(totals.max_depth || 0)}`,
+  ].join(" · ");
+  $("request-subtitle").textContent = `${fmtTime(summary.created_at)} · req ${summary.request_id || summary.id} · ${stats}`;
   const status = $("request-status");
   const ok = summary.status_code > 0 && summary.status_code < 400;
   status.textContent = `HTTP ${summary.status_code || "—"} · ${ok ? "ok" : "error"}`;
@@ -333,36 +349,29 @@ function renderRequest() {
   $("layers-count").textContent = fmtInt(state.analysis?.totals.nodes || 0);
   $("messages-count").textContent = fmtInt(summary.messages || 0);
   $("stream-count").textContent = fmtInt(state.analysis?.stream?.events || 0);
-  $("toolbar-meta").textContent = `${fmtInt(state.analysis?.totals.nodes || 0)} nodes · max depth ${state.analysis?.totals.max_depth || 0}`;
   renderStatus();
   renderOverview();
   renderTree();
   syncLayersHeight();
+  $("toolbar-meta").textContent = "";
 }
 
-function statusCell(label, value, sub = "", className = "") {
-  return `
-    <div class="status-cell">
-      <div class="status-label">${esc(label)}</div>
-      <div class="status-value ${className}">${esc(value)}</div>
-      ${sub ? `<div class="status-sub">${esc(sub)}</div>` : ""}
-    </div>`;
-}
-
+// The meta line is rendered together with the subtitle; marker hits are the
+// only late addition, so they are appended there when present.
 function renderStatus() {
   if (!state.data || !state.analysis) return;
   const { summary } = state.data;
   const totals = state.analysis.totals;
   const markerHits = (state.analysis.marker_hits || []).length;
-  const tokenLabel = `~${fmtInt(totals.tokens)}`;
-  $("status-strip").innerHTML = [
-    statusCell("TOKENS", tokenLabel, "estimated"),
-    statusCell("CHARS", fmtInt(totals.chars), `serialized ${fmtInt(summary.chars)}`),
-    statusCell("MESSAGES", fmtInt(summary.messages), "input items"),
-    statusCell("TOOLS", fmtInt(summary.tools), "definitions"),
-    statusCell("DEPTH", fmtInt(totals.max_depth), `${fmtInt(totals.nodes)} nodes`),
-    statusCell("MARKER", markerHits ? fmtInt(markerHits) : "0", state.marker || "not set", markerHits ? "warning" : ""),
-  ].join("");
+  const stats = [
+    `~${fmtInt(totals.tokens)} tok`,
+    `${fmtInt(totals.chars)} ch`,
+    `${fmtInt(summary.tools || 0)} tools`,
+    `depth ${fmtInt(totals.max_depth)}`,
+  ];
+  if (markerHits) stats.push(`marker ${fmtInt(markerHits)}`);
+  $("request-subtitle").textContent =
+    `${fmtTime(summary.created_at)} · req ${summary.request_id || summary.id} · ${stats.join(" · ")}`;
 }
 
 function renderOverview() {
@@ -377,7 +386,6 @@ function renderOverview() {
 function renderComposition() {
   const composition = state.analysis.composition;
   const items = composition.items || [];
-  $("composition-total").textContent = `~${fmtInt(composition.total_tokens)} tokens`;
   const bar = items
     .filter((item) => item.tokens > 0)
     .map((item) => {
@@ -397,11 +405,8 @@ function renderComposition() {
         </div>`;
     })
     .join("");
-  const largest = items[0];
-  const note = largest
-    ? `Largest layer: ${largest.label} · ${fmtInt(largest.tokens)} tokens (${fmtPct(largest.share)})`
-    : "";
-  $("composition").innerHTML = `<div class="composition-bar">${bar}</div><div class="composition-legend">${legend}</div><div class="composition-note">${esc(note)}</div>`;
+  // No "largest layer" note: it repeated the first legend row word for word.
+  $("composition").innerHTML = `<div class="composition-bar">${bar}</div><div class="composition-legend">${legend}</div>`;
 }
 
 function renderCurve() {
@@ -579,7 +584,9 @@ function treeRow(node, depth, renderChildren = false, flat = false) {
     : `<span class="tree-caret empty">·</span>`;
   const kindClass = esc(node.kind);
   const letter = KIND_LETTER[node.kind] || "·";
-  const role = node.role ? `<span class="tree-role">${esc(node.role)}</span>` : "";
+  // The role badge only adds information when it differs from the label
+  // (message rows are already labelled "user"/"assistant").
+  const role = node.role && node.role !== node.label ? `<span class="tree-role">${esc(node.role)}</span>` : "";
   const marker = (node.flags || []).includes("marker") ? `<span class="tree-mark">MARK</span>` : "";
   const width = Math.max(2, Math.min(100, (node.tokens / Math.max(1, state.analysis?.totals.tokens || 1)) * 100));
   const row = `
@@ -701,7 +708,6 @@ async function renderDetail(nodeId) {
   $("detail").hidden = false;
   $("detail-breadcrumb").innerHTML = `<b>${esc(node.label)}</b> · ${esc(node.path)}`;
   $("detail-meta").innerHTML = metaChips(node);
-  $("detail-size").textContent = `${fmtInt(node.chars)} chars · ~${fmtInt(node.tokens)} tokens`;
   const payload = await api(`api/requests/${state.selectedId}/node/${nodeId}`);
   indexNode(payload.node);
   const detail = payload.node;
@@ -1195,6 +1201,18 @@ function bindEvents() {
     renderTree();
   });
 
+  $("tree-hide").addEventListener("click", () => {
+    const layout = document.querySelector(".layers-layout");
+    const hidden = layout.classList.toggle("tree-hidden");
+    $("tree-hide").textContent = hidden ? "Show tree" : "Hide tree";
+    try {
+      localStorage.setItem("ctxlens.treeHidden", hidden ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+    syncLayersHeight();
+  });
+
   $("detail-copy-path").addEventListener("click", async () => {
     const node = state.nodes.get(state.selectedNode);
     if (node) await copyText(node.path);
@@ -1246,7 +1264,7 @@ function bindEvents() {
       $("toolbar-meta").textContent = "Report copied to clipboard";
       setTimeout(() => {
         if (state.analysis) {
-          $("toolbar-meta").textContent = `${fmtInt(state.analysis.totals.nodes)} nodes · max depth ${state.analysis.totals.max_depth}`;
+          $("toolbar-meta").textContent = "";
         }
       }, 2200);
     } catch (error) {
@@ -1333,6 +1351,14 @@ async function init() {
   initTheme();
   setupTooltip();
   bindEvents();
+  try {
+    if (localStorage.getItem("ctxlens.treeHidden") === "1") {
+      document.querySelector(".layers-layout").classList.add("tree-hidden");
+      $("tree-hide").textContent = "Show tree";
+    }
+  } catch {
+    /* storage unavailable */
+  }
   await loadRequests();
   const parsed = parseHash();
   if (parsed.requestId) {

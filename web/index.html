@@ -106,18 +106,16 @@
               <div class="run-title-row">
                 <h1 id="request-title">—</h1>
                 <span id="request-provider" class="harness-pill">—</span>
+                <span id="request-status" class="live-state" role="status"></span>
+                <span id="request-subtitle" class="run-subtitle"></span>
               </div>
-              <div id="request-subtitle" class="run-subtitle"></div>
             </div>
             <div class="run-actions">
-              <span id="request-status" class="live-state" role="status"></span>
-              <button id="copy-link" type="button" class="button">Copy link</button>
-              <button id="copy-report" type="button" class="button">Copy report</button>
-              <button id="export" type="button" class="button">Export JSON</button>
+              <button id="copy-link" type="button" class="button compact">Copy link</button>
+              <button id="copy-report" type="button" class="button compact">Copy report</button>
+              <button id="export" type="button" class="button compact">Export</button>
             </div>
           </div>
-
-          <div id="status-strip" class="status-strip"></div>
 
           <div class="view-toolbar">
             <div class="tabs" role="tablist" aria-label="Request views">
@@ -127,7 +125,10 @@
               <button type="button" role="tab" aria-selected="false" data-view="stream">Stream <span id="stream-count">0</span></button>
               <button type="button" role="tab" aria-selected="false" data-view="raw">Raw</button>
             </div>
-            <div id="toolbar-meta" class="toolbar-meta"></div>
+            <div class="toolbar-right">
+              <div id="toolbar-meta" class="toolbar-meta"></div>
+              <button id="tree-hide" type="button" class="button compact" title="Hide the tree and give the whole width to the content">Hide tree</button>
+            </div>
           </div>
 
           <section id="overview-panel" class="view-panel" aria-label="Overview">
@@ -135,7 +136,6 @@
               <section class="panel">
                 <div class="panel-heading">
                   <h2>Context composition</h2>
-                  <span id="composition-total" class="muted"></span>
                 </div>
                 <div id="composition" class="composition"></div>
               </section>
@@ -191,17 +191,14 @@
                   <div class="detail-head">
                     <div id="detail-breadcrumb" class="breadcrumb"></div>
                     <div class="detail-actions">
+                      <div class="segmented" role="group" aria-label="Content mode">
+                        <button id="mode-rendered" type="button" class="seg-button active">Rendered</button>
+                        <button id="mode-raw" type="button" class="seg-button">Raw</button>
+                      </div>
                       <button id="detail-copy-path" type="button" class="button compact">Copy path</button>
                     </div>
                   </div>
                   <div id="detail-meta" class="detail-meta"></div>
-                  <div class="detail-toolbar">
-                    <div class="segmented" role="group" aria-label="Content mode">
-                      <button id="mode-rendered" type="button" class="seg-button active">Rendered</button>
-                      <button id="mode-raw" type="button" class="seg-button">Raw</button>
-                    </div>
-                    <span id="detail-size" class="muted"></span>
-                  </div>
                   <div id="detail-content" class="detail-content"></div>
                 </div>
               </div>
