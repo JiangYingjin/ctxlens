@@ -20,6 +20,7 @@ const state = {
   treeMatches: null,
   markerMatches: [],
   loadingChildren: new Set(),
+  restoringHistory: false,
 };
 
 const LAYER_COLORS = {
@@ -181,12 +182,14 @@ function hashFor(requestId, nodeId = "", tab = "") {
   return `#/r/${requestId}`;
 }
 
-function updateHash() {
-  if (!state.selectedId) return;
+function updateHash({ push = true } = {}) {
+  if (!state.selectedId || state.restoringHistory) return;
   const next = hashFor(state.selectedId, state.selectedNode, state.tab);
-  if (window.location.hash !== next) {
-    history.replaceState(null, "", next);
-  }
+  if (window.location.hash === next) return;
+  // pushState (not replaceState) so the browser's Back/Forward walks through
+  // the nodes and requests the user actually visited.
+  if (push) history.pushState(null, "", next);
+  else history.replaceState(null, "", next);
 }
 
 function parseHash() {
@@ -722,6 +725,17 @@ async function renderDetail(nodeId) {
     textHost.innerHTML = `<div class="muted small">No content on this node.</div>`;
   }
   container.appendChild(textHost);
+  // A tool result is hard to read without the call that produced it (which
+  // command, which arguments). Show the counterpart next to it, even though
+  // the two live in different messages.
+  if (detail.related) {
+    const related = renderRelatedBlock(detail.related);
+    if (detail.related.kind === "tool_call") {
+      container.insertBefore(related, textHost);
+    } else {
+      container.appendChild(related);
+    }
+  }
   if ((detail.children_count || 0) > 0) {
     if (!state.children.has(nodeId)) {
       try {
@@ -732,14 +746,55 @@ async function renderDetail(nodeId) {
       }
     }
     const children = state.children.get(nodeId) || [];
-    // A node with exactly one child is a wrapper in all but name: render the
-    // child inline so reading it never needs a second click.
-    if ((detail.children_count || 0) === 1 && children.length === 1) {
-      await renderInlineChild(container, children[0], detail);
+    // Small children are shown inline, all of them: a group of two short tool
+    // calls is not worth one click each.
+    const inlineable = children.length > 0
+      && children.length <= 8
+      && children.every((child) => child.chars <= 20000);
+    if (inlineable) {
+      for (const child of children) await renderInlineChild(container, child, detail);
       return;
     }
     container.appendChild(renderChildrenBlock(nodeId, detail.children_count));
   }
+}
+
+function renderRelatedBlock(related) {
+  const title = related.kind === "tool_call" ? "Tool call" : "Tool result";
+  const block = document.createElement("div");
+  block.className = "detail-related";
+  block.innerHTML = `<div class="detail-related-head">
+      <span class="detail-related-title">${title}</span>
+      <span class="tree-kind ${esc(related.kind)}">${esc(KIND_LETTER[related.kind] || "·")}</span>
+      <span class="detail-inline-label" title="${esc(related.path)}">${esc(related.label)}</span>
+      <span class="muted small">${fmtInt(related.chars)} ch · ~${fmtInt(related.tokens)} tok</span>
+      <button type="button" class="button compact" data-node="${esc(related.id)}">Open</button>
+    </div>`;
+  const body = document.createElement("div");
+  body.className = "detail-related-body";
+  if (related.text) {
+    renderDetailText(body, related, related.text);
+  }
+  for (const child of related.children || []) {
+    const row = document.createElement("div");
+    row.className = "detail-inline-leaf";
+    row.innerHTML = `<div class="detail-inline-leaf-head">
+        <span class="detail-inline-label" title="${esc(child.path)}">${esc(child.label)}</span>
+        <span class="muted small">${fmtInt(child.chars)} ch · ~${fmtInt(child.tokens)} tok</span>
+        <button type="button" class="button compact" data-node="${esc(child.id)}">Open</button>
+      </div>`;
+    // The argument values (command, file_path, ...) are the whole point of
+    // showing the call: print them, not just their sizes.
+    if (child.text) {
+      const childBody = document.createElement("div");
+      childBody.className = "detail-inline-leaf-body";
+      renderDetailText(childBody, child, child.text);
+      row.appendChild(childBody);
+    }
+    body.appendChild(row);
+  }
+  block.appendChild(body);
+  return block;
 }
 
 async function renderInlineChild(container, childSkeleton, parentDetail) {
@@ -1297,14 +1352,28 @@ function bindEvents() {
 
   $("raw-download").addEventListener("click", exportRequest);
 
-  window.addEventListener("hashchange", () => {
+  // Back/Forward restore what the user actually visited. pushState does not
+  // fire hashchange, so popstate is the event to listen to.
+  window.addEventListener("popstate", async () => {
     const parsed = parseHash();
-    if (parsed.requestId && parsed.requestId !== state.selectedId) {
-      selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
-    } else if (parsed.requestId && parsed.nodeId && parsed.nodeId !== state.selectedNode) {
-      openNode(parsed.nodeId, { switchTab: false });
-    } else if (parsed.requestId && parsed.tab && parsed.tab !== state.tab) {
-      setTab(parsed.tab, { syncHash: false });
+    state.restoringHistory = true;
+    try {
+      if (parsed.requestId && parsed.requestId !== state.selectedId) {
+        await selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
+      } else if (parsed.requestId && parsed.nodeId && parsed.nodeId !== state.selectedNode) {
+        await openNode(parsed.nodeId, { switchTab: false });
+      } else if (parsed.requestId && !parsed.nodeId && state.selectedNode) {
+        // Back to the request root: clear the selection instead of leaving the
+        // previous node on screen while the URL says otherwise.
+        state.selectedNode = "";
+        renderTree();
+        $("detail").hidden = true;
+        $("detail-empty").hidden = false;
+      } else if (parsed.requestId && parsed.tab && parsed.tab !== state.tab) {
+        setTab(parsed.tab, { syncHash: false });
+      }
+    } finally {
+      state.restoringHistory = false;
     }
   });
 }
@@ -1362,7 +1431,12 @@ async function init() {
   await loadRequests();
   const parsed = parseHash();
   if (parsed.requestId) {
-    await selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
+    state.restoringHistory = true;
+    try {
+      await selectRequest(parsed.requestId, { nodeId: parsed.nodeId, tab: parsed.tab });
+    } finally {
+      state.restoringHistory = false;
+    }
   }
   window.addEventListener("resize", () => {
     if (state.tab === "layers") syncLayersHeight();

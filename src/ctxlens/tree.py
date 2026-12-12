@@ -1084,7 +1084,55 @@ class Tree:
             out["text"] = ""
             out["text_length"] = 0
             out["text_truncated"] = False
+        # A tool result is only meaningful next to the call that produced it:
+        # same reasoning, opposite direction (call -> its result).
+        related = self._related_node(node)
+        if related is not None:
+            out["related"] = related
         return out
+
+    def _related_node(self, node: dict) -> dict | None:
+        """The counterpart of a tool call / tool result, if present."""
+        attrs = node.get("meta", {}).get("attrs") or {}
+        if node["kind"] == "tool_call":
+            call_id = attrs.get("id")
+            kind, other_id = "tool_result", call_id
+        elif node["kind"] == "tool_result":
+            call_id = attrs.get("tool_call_id")
+            kind, other_id = "tool_call", call_id
+        else:
+            return None
+        if not other_id:
+            return None
+        for candidate in self.nodes.values():
+            if candidate["kind"] != kind:
+                continue
+            other = (candidate.get("meta", {}).get("attrs") or {})
+            if kind == "tool_call" and other.get("id") == other_id:
+                return self._related_projection(candidate)
+            if kind == "tool_result" and other.get("tool_call_id") == other_id:
+                return self._related_projection(candidate)
+        return None
+
+    def _related_projection(self, node: dict) -> dict:
+        attrs = node.get("meta", {}).get("attrs") or {}
+        children = []
+        for child_id in node["children"]:
+            child = self.nodes[child_id]
+            skeleton = self._skeleton(child)
+            skeleton["text"] = (child.get("text") or "")[:20_000]
+            children.append(skeleton)
+        return {
+            "id": node["id"],
+            "kind": node["kind"],
+            "label": node["label"],
+            "path": node["path"],
+            "chars": node["chars"],
+            "tokens": node["tokens"],
+            "text": (node.get("text") or "")[:20_000],
+            "attrs": attrs,
+            "children": children,
+        }
 
     def content(self, node_id: str) -> str:
         node = self.nodes.get(node_id)

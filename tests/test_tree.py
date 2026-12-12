@@ -235,3 +235,21 @@ def test_tree_injected_header_without_body_is_skipped():
     assert [node["label"] for node in blocks] == ["AGENTS.md", "MEMORY.md"]
     assert "Contents of /root/.agents/AGENTS.md" in tree.content(blocks[0]["id"])
     assert "real body" in tree.content(blocks[1]["id"])
+
+
+def test_tree_tool_result_links_back_to_its_call(body):
+    tree = build_tree(body, model="test-model")
+    result = next(node for node in tree.nodes.values() if node["kind"] == "tool_result")
+    detail = tree.detail(result["id"])
+    related = detail["related"]
+    assert related["kind"] == "tool_call"
+    assert related["label"] == "Bash"
+    assert related["attrs"]["id"] == "call_1"
+    # The argument value must come along, otherwise the pairing adds no context.
+    # (Short scalars live on the call itself after the single-child collapse.)
+    assert "ls -la" in related["text"]
+
+    call = next(node for node in tree.nodes.values() if node["kind"] == "tool_call")
+    reverse = tree.detail(call["id"])["related"]
+    assert reverse["kind"] == "tool_result"
+    assert "persisted-output" in reverse["text"] or reverse["chars"] > 0
