@@ -27,8 +27,11 @@ messages/input/system/tools
 
 ## Try it without a server
 
-The repository ships a static demo with a **synthetic** corpus — the structure
-mirrors a real captured request, every sentence is generated:
+**Live demo: <https://stat.jyj.cx/ctxlens/>** — no sign-up, no backend.
+
+Or generate the same bundle locally. The repository ships a static demo with a
+**synthetic** corpus — the structure mirrors a real captured request, every
+sentence is generated:
 
 ```bash
 uv sync --extra dev --extra tokens
