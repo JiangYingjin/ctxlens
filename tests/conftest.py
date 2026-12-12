@@ -18,7 +18,7 @@ def body():
             {
                 "role": "user",
                 "content": (
-                    "<system-reminder>\n# Environment\n- host: server\n- cwd: /root\n</system-reminder>\n\n"
+                    "<system-reminder>\n# Environment\n- host: server\n- cwd: /home/dev/project\n</system-reminder>\n\n"
                     f"请分析这个问题，标记 {MARKER}"
                 ),
             },

@@ -1,0 +1,17 @@
+{
+  "name": "ctxlens",
+  "cwd": "/path/to/ctxlens",
+  "description": "Context Lens: inspect nested LLM agent context from gateway raw logs",
+  "script": "/path/to/ctxlens/.venv/bin/ctxlens",
+  "args": ["serve", "--host", "127.0.0.1", "--port", "8058", "--log-level", "warning"],
+  "interpreter": "none",
+  "autorestart": true,
+  "restart_delay": 3000,
+  "max_restarts": 20,
+  "time": true,
+  "env": {
+    "PYTHONUNBUFFERED": "1",
+    "no_proxy": "localhost,127.0.0.1",
+    "NO_PROXY": "localhost,127.0.0.1"
+  }
+}

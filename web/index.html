@@ -30,7 +30,7 @@
         <span class="pixel-badge">CONTEXT INSPECTOR</span>
       </div>
       <div class="header-actions">
-        <span class="read-only">READ-ONLY</span>
+        <span class="read-only" id="mode-badge">READ-ONLY</span>
         <button id="theme" type="button" class="icon-button" aria-label="Switch color theme" title="Toggle light / dark theme">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -60,7 +60,7 @@
           <input id="search" type="search" placeholder="Search body substring…" aria-label="Search request bodies" />
         </label>
 
-        <div class="marker-box">
+        <div class="marker-box" id="marker-box">
           <div class="pixel-label">LOCATE BY MARKER</div>
           <div class="marker-row">
             <input id="marker-input" type="text" placeholder="CTXLENS-…" spellcheck="false" />
@@ -81,8 +81,8 @@
 
         <div class="sidebar-footer">
           <span class="status-dot good"></span>
-          <span>MongoDB raw logs</span>
-          <span class="muted">2h TTL</span>
+          <span id="source-label">MongoDB raw logs</span>
+          <span class="muted" id="source-note">2h TTL</span>
         </div>
       </aside>
 

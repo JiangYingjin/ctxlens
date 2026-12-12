@@ -9,3 +9,7 @@ build/
 .DS_Store
 .pytest_cache/
 .ruff_cache/
+# Local deployment config (absolute paths); see deploy/ctxlens.pm2.example.json
+deploy/ctxlens.pm2.json
+demo/
+

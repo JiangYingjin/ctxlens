@@ -1,6 +1,11 @@
 const $ = (id) => document.getElementById(id);
 const BASE = new URL("./", window.location.href);
 
+// Static demo mode: `ctxlens demo` writes demo-data.js, which sets this global.
+// Every API call is then served from that object instead of the backend, so the
+// page runs from file:// with no server, database or network.
+const DEMO = window.CTXLENS_DEMO || null;
+
 const state = {
   requests: [],
   selectedId: "",
@@ -135,7 +140,91 @@ function apiUrl(path, params = {}) {
   return url;
 }
 
+// In demo mode the same paths are answered from window.CTXLENS_DEMO, so every
+// caller keeps working unchanged.
+function demoApi(path, params = {}) {
+  const route = path.replace(/^\/+/, "");
+  const list = route.match(/^api\/requests$/);
+  if (list) {
+    const q = (params.q || "").trim().toLowerCase();
+    const items = q ? DEMO.items.filter((item) => JSON.stringify(item).toLowerCase().includes(q)) : DEMO.items;
+    return { items, window_minutes: DEMO.window_minutes, demo: true };
+  }
+  const one = route.match(/^api\/requests\/([^/]+)$/);
+  if (one) {
+    const bundle = DEMO.requests[one[1]];
+    if (!bundle) throw new Error("request not found");
+    return {
+      summary: bundle.summary,
+      root: bundle.nodes[bundle.root_id],
+      analysis: bundle.analysis,
+      tokenizer: false,
+      demo: true,
+    };
+  }
+  const analysis = route.match(/^api\/requests\/([^/]+)\/analysis$/);
+  if (analysis) {
+    const bundle = DEMO.requests[analysis[1]];
+    if (!bundle) throw new Error("request not found");
+    return bundle.analysis;
+  }
+  const nodes = route.match(/^api\/requests\/([^/]+)\/nodes$/);
+  if (nodes) {
+    const bundle = DEMO.requests[nodes[1]];
+    if (!bundle) throw new Error("request not found");
+    const parent = params.parent || bundle.root_id;
+    const entry = bundle.nodes[parent];
+    return { parent, children: (entry && entry.children) || [] };
+  }
+  const node = route.match(/^api\/requests\/([^/]+)\/node\/([^/]+)$/);
+  if (node) {
+    const bundle = DEMO.requests[node[1]];
+    const entry = bundle && bundle.nodes[node[2]];
+    if (!entry) throw new Error("node not found");
+    const detail = { ...entry };
+    delete detail.children;
+    delete detail.full_text;
+    return { node: detail };
+  }
+  const content = route.match(/^api\/requests\/([^/]+)\/content\/([^/]+)$/);
+  if (content) {
+    const bundle = DEMO.requests[content[1]];
+    if (!bundle) throw new Error("request not found");
+    const text = demoContent(bundle, content[2]);
+    return { text, offset: 0, limit: text.length, total: text.length, truncated: false };
+  }
+  const search = route.match(/^api\/requests\/([^/]+)\/search$/);
+  if (search) {
+    const bundle = DEMO.requests[search[1]];
+    const q = (params.q || "").trim().toLowerCase();
+    if (!q) return { q: "", matches: [], total: 0 };
+    const matches = Object.values(bundle.nodes).filter((entry) =>
+      `${entry.label} ${entry.path} ${entry.role || ""} ${entry.text || ""}`.toLowerCase().includes(q),
+    );
+    return { q, matches: matches.slice(0, 200), total: matches.length };
+  }
+  const raw = route.match(/^api\/requests\/([^/]+)\/raw$/);
+  if (raw) {
+    const bundle = DEMO.requests[raw[1]];
+    if (!bundle) throw new Error("request not found");
+    return bundle.raw;
+  }
+  throw new Error(`demo: unsupported route ${route}`);
+}
+
+// Own text plus every descendant's, matching the server's content join.
+function demoContent(bundle, nodeId, seen = new Set()) {
+  const entry = bundle.nodes[nodeId];
+  if (!entry || seen.has(nodeId)) return "";
+  seen.add(nodeId);
+  const parts = [];
+  if (entry.text) parts.push(entry.text);
+  for (const child of entry.children || []) parts.push(demoContent(bundle, child.id, seen));
+  return parts.filter(Boolean).join("\n");
+}
+
 async function api(path, params = {}) {
+  if (DEMO) return demoApi(path, params);
   const response = await fetch(apiUrl(path, params), { headers: { Accept: "application/json" } });
   const text = await response.text();
   let payload = null;
@@ -1057,6 +1146,16 @@ async function ensureRaw() {
   return state.raw;
 }
 
+// One cell of the status strip: a small caps label, a value and a note.
+function statusCell(label, value, note, tone = "") {
+  const valueClass = tone ? `status-value ${tone}` : "status-value";
+  return `
+    <div class="status-cell">
+      <span class="status-label">${esc(label)}</span>
+      <span class="${valueClass}">${esc(String(value))}</span>
+      <span class="status-sub">${esc(note || "")}</span>    </div>`;
+}
+
 function renderStream() {
   const stream = state.analysis?.stream || {};
   $("stream-summary").innerHTML = [
@@ -1318,8 +1417,15 @@ function bindEvents() {
   $("copy-report").addEventListener("click", async () => {
     if (!state.selectedId) return;
     try {
-      const response = await fetch(apiUrl(`api/requests/${state.selectedId}/report.md`, { marker: state.marker, cross: 1 }));
-      const text = await response.text();
+      let text;
+      if (DEMO) {
+        const bundle = DEMO.requests[state.selectedId];
+        if (!bundle) throw new Error("request not found");
+        text = bundle.report;
+      } else {
+        const response = await fetch(apiUrl(`api/requests/${state.selectedId}/report.md`, { marker: state.marker, cross: 1 }));
+        text = await response.text();
+      }
       if (!(await copyText(text))) throw new Error("Clipboard unavailable");
       $("toolbar-meta").textContent = "Report copied to clipboard";
       setTimeout(() => {
@@ -1425,6 +1531,24 @@ async function init() {
   initTheme();
   setupTooltip();
   bindEvents();
+  if (DEMO) {
+    // No backend to mark, locate or poll against: the demo is a fixed corpus.
+    document.body.classList.add("demo-mode");
+    const markerBox = $("marker-box");
+    if (markerBox) markerBox.hidden = true;
+    const welcomeMark = $("welcome-mark");
+    if (welcomeMark) welcomeMark.hidden = true;
+    const badge = $("mode-badge");
+    if (badge) badge.textContent = "DEMO · SYNTHETIC";
+    const auto = $("auto-refresh");
+    if (auto) auto.closest(".toggle").hidden = true;
+    const label = $("source-label");
+    if (label) label.textContent = "Synthetic corpus";
+    const note = $("source-note");
+    if (note) note.textContent = "no captured data";
+    const status = $("list-status");
+    if (status) status.textContent = "demo corpus · synthetic";
+  }
   try {
     if (localStorage.getItem("ctxlens.treeHidden") === "1") {
       document.querySelector(".layers-layout").classList.add("tree-hidden");
@@ -1442,12 +1566,16 @@ async function init() {
     } finally {
       state.restoringHistory = false;
     }
+  } else if (DEMO && state.requests.length) {
+    // A demo that opens on an empty canvas shows nothing; open the first
+    // request so the first screen is the thing the tool is for.
+    await selectRequest(state.requests[0].id, { tab: "overview" });
   }
   window.addEventListener("resize", () => {
     if (state.tab === "layers") syncLayersHeight();
   });
   setInterval(() => {
-    if (state.autoRefresh && !document.hidden) loadRequests({ silent: true });
+    if (!DEMO && state.autoRefresh && !document.hidden) loadRequests({ silent: true });
   }, 15000);
 }
 

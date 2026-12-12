@@ -201,6 +201,15 @@ def cmd_export(args) -> int:
     return 0
 
 
+def cmd_demo(args) -> int:
+    from .demo import write_static
+
+    result = write_static(Path(args.out))
+    print(f"{result['out_dir']}  ({result['requests']} requests, {result['bytes'] / 1024:.0f} KB)")
+    print(f"open {Path(result['out_dir']) / 'index.html'}")
+    return 0
+
+
 def cmd_serve(args) -> int:
     import uvicorn
 
@@ -261,6 +270,10 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("request")
     export.add_argument("--out", default="")
     export.set_defaults(func=cmd_export)
+
+    demo = sub.add_parser("demo", help="write a self-contained static demo (synthetic corpus)")
+    demo.add_argument("--out", default="demo", help="output directory (default: ./demo)")
+    demo.set_defaults(func=cmd_demo)
 
     serve = sub.add_parser("serve", help="run the web UI")
     serve.add_argument("--host", default="127.0.0.1")

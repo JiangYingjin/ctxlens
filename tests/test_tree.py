@@ -188,9 +188,9 @@ def _injected_text():
     memory = "- [entry](entry.md) — " + "memory note\n" * 60
     return (
         "Codebase and user instructions are shown below.\n\n"
-        "Contents of /root/.agents/AGENTS.md (project instructions, checked into the codebase):\n\n"
+        "Contents of /home/dev/project/AGENTS.md (project instructions, checked into the codebase):\n\n"
         + agents
-        + "\nContents of /root/.zcode/cli/memories/m/MEMORY.md (user's auto-memory, persists across conversations):\n\n"
+        + "\nContents of /home/dev/.config/agent/MEMORY.md (user's auto-memory, persists across conversations):\n\n"
         + memory
     )
 
@@ -199,7 +199,7 @@ def test_tree_injected_files_are_one_block_each():
     tree = build_tree({"messages": [{"role": "user", "content": _injected_text()}]}, model="test-model")
     blocks = [node for node in tree.nodes.values() if node["kind"] == "injected_block"]
     assert [node["label"] for node in blocks] == ["AGENTS.md", "MEMORY.md"]
-    assert blocks[0]["meta"]["attrs"]["path"] == "/root/.agents/AGENTS.md"
+    assert blocks[0]["meta"]["attrs"]["path"] == "/home/dev/project/AGENTS.md"
     assert blocks[1]["meta"]["attrs"]["note"].startswith("user's auto-memory")
     # The injected files must NOT be shredded into one section per heading.
     assert not any(node["kind"] == "markdown_section" for node in tree.nodes.values())
@@ -212,7 +212,7 @@ def test_tree_injected_files_are_one_block_each():
 
 
 def test_tree_injected_single_block_folds_into_the_block():
-    text = "Contents of /root/.zcode/memory/MEMORY.md (user's auto-memory):\n\n" + "- [entry](entry.md) — note\n" * 40
+    text = "Contents of /home/dev/.config/agent/MEMORY.md (user's auto-memory):\n\n" + "- [entry](entry.md) — note\n" * 40
     tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
     kinds = {node["kind"] for node in tree.nodes.values()}
     assert "injected_doc" not in kinds
@@ -225,15 +225,15 @@ def test_tree_injected_single_block_folds_into_the_block():
 
 def test_tree_injected_header_without_body_is_skipped():
     text = (
-        "Contents of /root/.agents/AGENTS.md (project instructions):\n\n"
-        "Contents of /root/.agents/MEMORY.md (notes):\n\n"
+        "Contents of /home/dev/project/AGENTS.md (project instructions):\n\n"
+        "Contents of /home/dev/project/MEMORY.md (notes):\n\n"
         + "real body\n" * 20
     )
     tree = build_tree({"messages": [{"role": "user", "content": text}]}, model="test-model")
     blocks = [node for node in tree.nodes.values() if node["kind"] == "injected_block"]
     # The header line is kept even when nothing follows it: no text is dropped.
     assert [node["label"] for node in blocks] == ["AGENTS.md", "MEMORY.md"]
-    assert "Contents of /root/.agents/AGENTS.md" in tree.content(blocks[0]["id"])
+    assert "Contents of /home/dev/project/AGENTS.md" in tree.content(blocks[0]["id"])
     assert "real body" in tree.content(blocks[1]["id"])
 
 

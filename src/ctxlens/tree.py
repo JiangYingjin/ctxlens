@@ -47,7 +47,7 @@ _XML = re.compile(r"^<([A-Za-z][\w:.-]*)(?:\s[^>]*)?>(.*)</\1>$", re.S)
 _TRUNCATED = re.compile(r"(\[truncated\]|\(truncated\)|…\s*\(truncated\)|\.\.\.\s*\(truncated\))", re.I)
 
 # Harnesses inject whole files with a header line:
-#   Contents of /root/.agents/AGENTS.md (project instructions, ...):
+#   Contents of /home/dev/project/AGENTS.md (project instructions, ...):
 #   Contents of .../memory/MEMORY.md (user's auto-memory, ...):
 # Such a header starts one big block; splitting it further by markdown headings
 # is what made an 117KB message look like 143 unrelated sections.
