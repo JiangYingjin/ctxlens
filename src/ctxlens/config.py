@@ -1,10 +1,11 @@
 """Runtime configuration.
 
-The tool reads the same MongoDB that llm-gateway writes raw stream logs to.
+The tool reads a MongoDB collection that a gateway writes raw request logs to.
 Credentials are resolved in this order:
 
 1. ``CTXLENS_MONGO_URL`` / ``MONGO_URL`` environment variables.
-2. ``pass show mongodb`` (the same secret llm-gateway uses).
+2. A ``pass`` entry, named by ``CTXLENS_MONGO_PASS_PATH`` (default ``mongodb``;
+   set it to an empty string to skip ``pass`` entirely).
 3. A local unauthenticated ``mongodb://127.0.0.1:27017``.
 """
 
@@ -68,7 +69,8 @@ def mongo_uri() -> str:
         value = _normalize_mongo_url(os.environ.get(env_name, ""))
         if value:
             return value
-    value = _normalize_mongo_url(_pass_secret("mongodb"))
+    pass_path = os.environ.get("CTXLENS_MONGO_PASS_PATH", "mongodb")
+    value = _normalize_mongo_url(_pass_secret(pass_path))
     if value:
         return value
     return "mongodb://127.0.0.1:27017"
